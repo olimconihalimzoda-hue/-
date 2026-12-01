@@ -61,12 +61,34 @@ class BluetoothTransport(private val device: BluetoothDevice) : StreamTransport(
     @SuppressLint("MissingPermission")
     override suspend fun open() {
         withContext(Dispatchers.IO) {
-            BluetoothAdapter.getDefaultAdapter()?.cancelDiscovery()
-            val s = device.createRfcommSocketToServiceRecord(SPP)
-            s.connect()
-            socket = s
-            input = s.inputStream
-            output = s.outputStream
+            // Поиск мы не запускаем; на Android 12+ cancelDiscovery требует отдельного разрешения, поэтому ошибку игнорируем
+            runCatching { BluetoothAdapter.getDefaultAdapter()?.cancelDiscovery() }
+            // Многие дешёвые ELM327 принимают соединение только одним из способов, поэтому пробуем по очереди.
+            val attempts: List<Pair<String, () -> BluetoothSocket>> = listOf(
+                "защищённый канал" to { device.createRfcommSocketToServiceRecord(SPP) },
+                "обычный канал" to { device.createInsecureRfcommSocketToServiceRecord(SPP) },
+                "канал 1" to {
+                    device.javaClass.getMethod("createRfcommSocket", Int::class.javaPrimitiveType)
+                        .invoke(device, 1) as BluetoothSocket
+                },
+            )
+            val errors = mutableListOf<String>()
+            for ((name, make) in attempts) {
+                var s: BluetoothSocket? = null
+                try {
+                    s = make()
+                    s.connect()
+                    socket = s
+                    input = s.inputStream
+                    output = s.outputStream
+                    return@withContext
+                } catch (e: Exception) {
+                    errors += "$name: ${e.message}"
+                    runCatching { s?.close() }
+                    delay(300)
+                }
+            }
+            error("Bluetooth не открылся. " + errors.joinToString("; "))
         }
     }
 
