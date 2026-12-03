@@ -28,7 +28,7 @@ class Elm327(private val transport: Transport) {
             // некоторые адаптеры долго стартуют: одна повторная попытка
             raw("ATZ", 6000)
         }
-        for (c in listOf("ATE0", "ATL0", "ATS0", "ATH1", "ATCAF1", "ATAT1", "ATSP$protocol")) {
+        for (c in listOf("ATE0", "ATL0", "ATS1", "ATH1", "ATCAF1", "ATAT1", "ATSP$protocol")) {
             raw(c, 2000)
         }
         selected = null

@@ -20,8 +20,8 @@ import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ScrollableTabRow
 import androidx.compose.material3.Tab
-import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -47,9 +47,9 @@ private fun fmtDuration(sec: Long): String = "%d:%02d".format(Locale.US, sec / 6
 @Composable
 fun DiagnosticsScreen(vm: DiagViewModel) {
     var sub by remember { mutableIntStateOf(0) }
-    val titles = listOf("Ошибки", "Батарея", "Live", "Запись")
+    val titles = listOf("Ошибки", "Батарея", "Live", "Запись", "Скан")
     Column(Modifier.fillMaxSize()) {
-        TabRow(selectedTabIndex = sub, containerColor = Color.Transparent) {
+        ScrollableTabRow(selectedTabIndex = sub, containerColor = Color.Transparent, edgePadding = 8.dp) {
             titles.forEachIndexed { i, t ->
                 Tab(selected = sub == i, onClick = { sub = i }, text = { Text(t, maxLines = 1, softWrap = false, fontSize = 13.sp) })
             }
@@ -59,7 +59,8 @@ fun DiagnosticsScreen(vm: DiagViewModel) {
                 0 -> DtcTab(vm)
                 1 -> BatteryTab(vm)
                 2 -> LiveTab(vm)
-                else -> SessionTab(vm)
+                3 -> SessionTab(vm)
+                else -> ScanTab(vm)
             }
         }
     }
@@ -79,6 +80,7 @@ private fun DtcTab(vm: DiagViewModel) {
                 AppCard {
                     Text(d.code, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                     Text(d.description)
+                    com.evdiag.obd.Dtc.hint(d.code)?.let { InfoText("Что проверить: $it") }
                     InfoText(listOfNotNull(d.source, d.status).joinToString(" · "))
                 }
             }
@@ -88,7 +90,13 @@ private fun DtcTab(vm: DiagViewModel) {
         AlertDialog(
             onDismissRequest = { confirm = false },
             title = { Text("Сбросить ошибки?") },
-            text = { Text("Коды неисправностей будут стёрты в автомобиле. Если причина не устранена, они появятся снова.") },
+            text = {
+                Text(
+                    "Коды будут стёрты в автомобиле, сбросится и готовность систем. Если причина не устранена, " +
+                        "ошибки вернутся. Не сбрасывайте ошибки перед продажей: это скрывает проблему от покупателя. " +
+                        "Копия кодов перед сбросом сохраняется на телефоне.",
+                )
+            },
             confirmButton = {
                 TextButton(onClick = {
                     confirm = false
@@ -97,6 +105,53 @@ private fun DtcTab(vm: DiagViewModel) {
             },
             dismissButton = { TextButton(onClick = { confirm = false }) { Text("Отмена") } },
         )
+    }
+}
+
+@Composable
+private fun ScanTab(vm: DiagViewModel) {
+    val ctx = LocalContext.current
+    Column(
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        ActionButton("Полное сканирование", Icons.Rounded.Search, onClick = { vm.runFullScan() }, enabled = vm.connected && !vm.busy)
+        InfoText("Читает все стандартные параметры, которые отдаёт машина, готовность систем и стоп-кадр ошибки. Ничего не меняет и не стирает.")
+        if (vm.busy && vm.scanProgress.isNotEmpty()) InfoText(vm.scanProgress)
+        if (vm.scanInfo.isNotEmpty()) {
+            AppCard {
+                SectionTitle("Состояние")
+                for (l in vm.scanInfo) Text(l, style = MaterialTheme.typography.bodyMedium)
+            }
+        }
+        if (vm.freezeRows.isNotEmpty()) {
+            AppCard {
+                SectionTitle("Стоп-кадр ошибки")
+                for (r in vm.freezeRows) ScanLine(r)
+            }
+        }
+        if (vm.scanRows.isNotEmpty()) {
+            AppCard {
+                SectionTitle("Параметры (${vm.scanRows.size})")
+                for (r in vm.scanRows) ScanLine(r)
+            }
+            ActionButton(
+                "Отправить результат", Icons.Rounded.Share,
+                onClick = { FileShare.file(ctx, vm.saveScanReport(), "text/plain", "Сканирование EV Diag") },
+                filled = false,
+            )
+        }
+    }
+}
+
+@Composable
+private fun ScanLine(r: ScanRow) {
+    Row(Modifier.fillMaxWidth().padding(vertical = 3.dp), verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Text(r.name, style = MaterialTheme.typography.bodyMedium)
+            InfoText("PID " + "%02X".format(r.pid) + " · " + r.ecu)
+        }
+        Text(r.value, fontWeight = FontWeight.Bold)
     }
 }
 

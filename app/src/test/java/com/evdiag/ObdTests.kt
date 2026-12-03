@@ -3,7 +3,9 @@ package com.evdiag
 import com.evdiag.obd.Dtc
 import com.evdiag.obd.Elm327
 import com.evdiag.obd.IsoTp
+import com.evdiag.obd.Readiness
 import com.evdiag.obd.Reply
+import com.evdiag.obd.StandardPids
 import com.evdiag.profile.Formula
 import com.evdiag.transport.SimulatorTransport
 import kotlinx.coroutines.runBlocking
@@ -46,6 +48,37 @@ class IsoTpTest {
     fun searchingLineIsIgnored() {
         val r = IsoTp.parse("SEARCHING...\n7E8 03 41 0D 32")
         assertTrue(r.single() is Reply.Data)
+    }
+
+    @Test
+    fun realAdapterOutputWithoutSpaces() {
+        // строки из лога реальной машины (Hyundai Elantra, ELM327 v1.5, ATS0)
+        val r = IsoTp.parse("SEARCHING...\n7E906410088188013\n7E8064100BE3EB813")
+        assertEquals(2, r.size)
+        val e8 = r.filterIsInstance<Reply.Data>().first { it.ecu == "7E8" }
+        assertArrayEquals(intArrayOf(0x41, 0x00, 0xBE, 0x3E, 0xB8, 0x13), e8.bytes)
+    }
+
+    @Test
+    fun realMultiFrameVinWithoutSpaces() {
+        val d = IsoTp.parse("7E81014490201202020\n7E82120202020202020\n7E82220202020202020").single() as Reply.Data
+        assertEquals(20, d.bytes.size)
+        assertEquals(0x49, d.bytes[0])
+    }
+
+    @Test
+    fun realDtcFromHyundai() {
+        val d = IsoTp.parse("7E9024300\n7E80443010626").filterIsInstance<Reply.Data>().first { it.ecu == "7E8" }
+        assertEquals(listOf("P0626"), Dtc.fromObdMode(d.bytes))
+        val none = IsoTp.parse("7E9024300").single() as Reply.Data
+        assertTrue(Dtc.fromObdMode(none.bytes).isEmpty())
+    }
+
+    @Test
+    fun negativeResponseWithoutSpaces() {
+        val n = IsoTp.parse("7E8037F1911").single() as Reply.Negative
+        assertEquals(0x19, n.sid)
+        assertEquals(0x11, n.code)
     }
 
     @Test
@@ -103,6 +136,57 @@ class SupportedPidsTest {
     fun describeKnownAndUnknown() {
         assertTrue(Dtc.describe("P0300").contains("пропуски"))
         assertTrue(Dtc.describe("P1234").startsWith("Описание не найдено"))
+    }
+}
+
+class StandardPidsTest {
+    @Test
+    fun valuesFromRealHyundaiLog() {
+        assertEquals("85 °C", StandardPids.find(0x05)!!.format(intArrayOf(0x41, 0x05, 0x7D)))
+        assertEquals("0 об/мин", StandardPids.find(0x0C)!!.format(intArrayOf(0x41, 0x0C, 0x00, 0x00)))
+        assertEquals("11.94 В", StandardPids.find(0x42)!!.format(intArrayOf(0x41, 0x42, 0x2E, 0xA4)))
+        assertEquals("12 °C", StandardPids.find(0x46)!!.format(intArrayOf(0x41, 0x46, 0x34)))
+    }
+
+    @Test
+    fun allFormulasParse() {
+        for (d in StandardPids.all) {
+            val v = d.value(intArrayOf(0x41, d.pid, 0x40, 0x40, 0x40, 0x40))
+            assertNotNull("формула PID %02X не разобралась".format(d.pid), v)
+        }
+    }
+
+    @Test
+    fun unknownPidFallsBackToHex() {
+        assertEquals("12 34", StandardPids.rawHex(intArrayOf(0x41, 0x99, 0x12, 0x34)))
+    }
+}
+
+class ReadinessTest {
+    @Test
+    fun decodesSparkEngine() {
+        val m = Readiness.decode(intArrayOf(0x41, 0x01, 0x82, 0x07, 0x65, 0x04))!!
+        assertTrue(m.milOn)
+        assertEquals(2, m.dtcCount)
+        assertEquals(false, m.diesel)
+        assertEquals(7, m.items.size)
+        assertEquals(false, m.items.first { it.first == "Система EVAP" }.second)
+        assertEquals(true, m.items.first { it.first == "Катализатор" }.second)
+    }
+
+    @Test
+    fun rejectsShortReply() {
+        assertNull(Readiness.decode(intArrayOf(0x41, 0x01, 0x00)))
+    }
+}
+
+class DtcHintTest {
+    @Test
+    fun hints() {
+        assertNotNull(Dtc.hint("P0300"))
+        assertTrue(Dtc.hint("P0626")!!.contains("13,5"))
+        assertTrue(Dtc.hint("P0A80-00")!!.contains("Высоковольтная"))
+        assertNull(Dtc.hint("P1234"))
     }
 }
 

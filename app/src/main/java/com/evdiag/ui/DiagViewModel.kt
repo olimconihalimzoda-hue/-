@@ -47,6 +47,8 @@ import java.util.UUID
 
 data class DtcItem(val code: String, val description: String, val source: String, val status: String?)
 
+class ScanRow(val pid: Int, val name: String, val value: String, val ecu: String)
+
 data class SessionInfo(
     val seconds: Long,
     val socStart: Double?,
@@ -88,6 +90,10 @@ class DiagViewModel(private val app: Application) : AndroidViewModel(app) {
     val logLines = mutableStateListOf<String>()
     var isDemo by mutableStateOf(false)
     val adapterReport = mutableStateListOf<String>()
+    val scanRows = mutableStateListOf<ScanRow>()
+    val freezeRows = mutableStateListOf<ScanRow>()
+    val scanInfo = mutableStateListOf<String>()
+    var scanProgress by mutableStateOf("")
     private val noDataCount = mutableMapOf<String, Int>()
     val deadRequests = mutableStateListOf<String>()
     var live by mutableStateOf(false)
@@ -295,11 +301,24 @@ class DiagViewModel(private val app: Application) : AndroidViewModel(app) {
     fun clearDtc() = runExclusive {
         val e = elm ?: return@runExclusive
         ioLock.withLock {
+            // перед сбросом сохраняем копию кодов: после сброса их уже не прочитать
+            val backedUp = if (dtcs.isNotEmpty()) runCatching { saveDtcBackup() }.isSuccess else false
             e.selectEcu("7DF", null)
             e.query("04", retries = 0)
             dtcs.clear()
             dtcReadDone = false
+            toast = if (backedUp) "Ошибки сброшены. Копия кодов сохранена на телефоне." else "Ошибки сброшены."
         }
+    }
+
+    private fun saveDtcBackup(): File {
+        val dir = app.getExternalFilesDir("logs") ?: app.filesDir
+        dir.mkdirs()
+        val f = File(dir, "evdiag-dtc-before-clear-${stamp()}.txt")
+        val lines = mutableListOf("EV Diag: коды ошибок перед сбросом", "Дата: ${stamp()}", "VIN: ${vin ?: "-"}", "")
+        for (d in dtcs) lines += d.code + " — " + d.description + " (" + d.source + ")"
+        f.writeText(lines.joinToString("\n"))
+        return f
     }
 
     // ---------- Значения ----------
@@ -676,6 +695,111 @@ class DiagViewModel(private val app: Application) : AndroidViewModel(app) {
             line("VIN", vin ?: "не прочитан")
             adapterReport += if (supported.isNotEmpty()) "Итог: связь с машиной есть." else "Итог: связи с машиной нет."
         }
+    }
+
+    // ---------- Полное сканирование (только чтение) ----------
+
+    private fun ecuLabel(id: String) = when (id) {
+        "7E8" -> "двигатель"
+        "7E9" -> "коробка"
+        else -> "блок $id"
+    }
+
+    fun runFullScan() = runExclusive {
+        val e = elm ?: return@runExclusive
+        ioLock.withLock {
+            scanRows.clear()
+            freezeRows.clear()
+            scanInfo.clear()
+            scanProgress = "Ищу поддерживаемые параметры…"
+            e.selectEcu("7DF", null)
+
+            val supported = sortedSetOf<Int>()
+            var base = 0
+            while (base <= 0xC0) {
+                val replies = runCatching { e.query("01" + "%02X".format(base)) }.getOrNull()
+                    ?.filterIsInstance<Reply.Data>().orEmpty()
+                if (replies.isEmpty()) break
+                var more = false
+                for (r in replies) {
+                    val list = com.evdiag.obd.Dtc.supportedPids(base, r.bytes)
+                    supported.addAll(list)
+                    if ((base + 0x20) in list) more = true
+                }
+                if (!more) break
+                base += 0x20
+            }
+            if (supported.isEmpty()) {
+                scanInfo += "Машина не ответила на запрос поддерживаемых параметров. Проверьте зажигание и подключение."
+                scanProgress = ""
+                return@withLock
+            }
+
+            // готовность систем и лампа Check Engine
+            val mon = runCatching { e.query("0101") }.getOrNull()
+                ?.filterIsInstance<Reply.Data>()?.firstOrNull()
+            val st = mon?.let { com.evdiag.obd.Readiness.decode(it.bytes) }
+            if (st != null) {
+                scanInfo += if (st.milOn) "Лампа Check Engine: горит" else "Лампа Check Engine: не горит"
+                scanInfo += "Кодов ошибок в блоке: ${st.dtcCount}"
+                scanInfo += "Тип двигателя: " + (if (st.diesel) "дизельный" else "бензиновый")
+                for ((n, ready) in st.items) scanInfo += n + ": " + (if (ready) "готов" else "не завершён")
+            }
+
+            // значения всех поддерживаемых параметров
+            val todo = supported.filter { it != 0x01 && it % 0x20 != 0 }
+            for ((k, pid) in todo.withIndex()) {
+                scanProgress = "Читаю параметры: ${k + 1} из ${todo.size}"
+                val replies = runCatching { e.query("01" + "%02X".format(pid), retries = 0) }.getOrNull()
+                    ?.filterIsInstance<Reply.Data>().orEmpty()
+                val def = com.evdiag.obd.StandardPids.find(pid)
+                for (r in replies) {
+                    if (r.bytes.size < 3 || r.bytes[0] != 0x41 || r.bytes[1] != pid) continue
+                    val text = def?.format(r.bytes) ?: com.evdiag.obd.StandardPids.rawHex(r.bytes)
+                    scanRows += ScanRow(pid, def?.name ?: ("Параметр " + "%02X".format(pid)), text, ecuLabel(r.ecu))
+                }
+            }
+
+            // стоп-кадр
+            scanProgress = "Читаю стоп-кадр…"
+            val ff = runCatching { e.query("020200", retries = 0) }.getOrNull()
+                ?.filterIsInstance<Reply.Data>()
+                ?.firstOrNull { it.bytes.size >= 5 && it.bytes[0] == 0x42 }
+            if (ff != null && !(ff.bytes[3] == 0 && ff.bytes[4] == 0)) {
+                val code = com.evdiag.obd.Dtc.decode(ff.bytes[3], ff.bytes[4])
+                scanInfo += "Стоп-кадр сохранён для ошибки " + code + ": " + com.evdiag.obd.Dtc.describe(code)
+                for (pid in listOf(0x04, 0x05, 0x06, 0x07, 0x0B, 0x0C, 0x0D, 0x0F, 0x10, 0x11, 0x42)) {
+                    val r = runCatching { e.query("02" + "%02X".format(pid) + "00", retries = 0) }.getOrNull()
+                        ?.filterIsInstance<Reply.Data>()
+                        ?.firstOrNull { it.bytes.size >= 4 && it.bytes[0] == 0x42 && it.bytes[1] == pid } ?: continue
+                    val def = com.evdiag.obd.StandardPids.find(pid) ?: continue
+                    val shifted = intArrayOf(0x41, pid) + r.bytes.drop(3)
+                    freezeRows += ScanRow(pid, def.name, def.format(shifted), ecuLabel(r.ecu))
+                }
+            } else {
+                scanInfo += "Стоп-кадра нет (или блок его не отдаёт)."
+            }
+            scanInfo += "Прочитано параметров: ${scanRows.size}"
+            scanProgress = ""
+        }
+    }
+
+    fun saveScanReport(): File {
+        val dir = app.getExternalFilesDir("logs") ?: app.filesDir
+        dir.mkdirs()
+        val f = File(dir, "evdiag-scan-${stamp()}.txt")
+        val lines = mutableListOf("EV Diag: полное сканирование", "Дата: ${stamp()}", "VIN: ${vin ?: "-"}", "")
+        lines += scanInfo
+        if (freezeRows.isNotEmpty()) {
+            lines += ""
+            lines += "Стоп-кадр:"
+            for (r in freezeRows) lines += r.name + ": " + r.value + " (" + r.ecu + ")"
+        }
+        lines += ""
+        lines += "Параметры:"
+        for (r in scanRows) lines += "%02X".format(r.pid) + " " + r.name + ": " + r.value + " (" + r.ecu + ")"
+        f.writeText(lines.joinToString("\n"))
+        return f
     }
 
     fun saveAdapterReport(): File {
