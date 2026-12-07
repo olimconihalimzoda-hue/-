@@ -751,6 +751,19 @@ class DiagViewModel(private val app: Application) : AndroidViewModel(app) {
                 for ((n, ready) in st.items) scanInfo += n + ": " + (if (ready) "готов" else "не завершён")
             }
 
+            // коды ошибок: сохранённые, ожидающие и постоянные
+            var anyCodes = false
+            for ((cmd, label) in listOf("03" to "Сохранённые коды", "07" to "Ожидающие коды", "0A" to "Постоянные коды")) {
+                val rs = runCatching { e.query(cmd, retries = 0) }.getOrNull()
+                    ?.filterIsInstance<Reply.Data>().orEmpty()
+                val codes = rs.flatMap { com.evdiag.obd.Dtc.fromObdMode(it.bytes) }.distinct()
+                if (codes.isNotEmpty()) {
+                    anyCodes = true
+                    scanInfo += label + ": " + codes.joinToString("; ") { c -> c + " (" + com.evdiag.obd.Dtc.describe(c) + ")" }
+                }
+            }
+            if (!anyCodes) scanInfo += "Коды ошибок: нет"
+
             // значения всех поддерживаемых параметров
             val todo = supported.filter { it != 0x01 && it % 0x20 != 0 }
             var kmSinceClear: Int? = null
