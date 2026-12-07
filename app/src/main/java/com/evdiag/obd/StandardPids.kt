@@ -4,13 +4,23 @@ import com.evdiag.profile.Formula
 import java.util.Locale
 
 /** Описание стандартного параметра SAE J1979 (режим 01) и формула его расшифровки. Индексы: b(2) = байт A. */
-class PidDef(val pid: Int, val name: String, val unit: String, expr: String, val decimals: Int = 0) {
-    private val formula = Formula(expr)
+class PidDef(
+    val pid: Int,
+    val name: String,
+    val unit: String,
+    expr: String,
+    val decimals: Int = 0,
+    private val custom: ((IntArray) -> String)? = null,
+) {
+    private val formula = if (expr.isEmpty()) null else Formula(expr)
 
-    fun value(bytes: IntArray): Double? = formula.eval(bytes)
+    val hasFormula: Boolean get() = formula != null
+
+    fun value(bytes: IntArray): Double? = formula?.eval(bytes)
 
     /** bytes — ответ целиком: 41 <pid> A B C D. */
     fun format(bytes: IntArray): String {
+        custom?.let { return it(bytes) }
         val v = value(bytes) ?: return StandardPids.rawHex(bytes)
         return "%.${decimals}f %s".format(Locale.US, v, unit).trim()
     }
@@ -19,10 +29,44 @@ class PidDef(val pid: Int, val name: String, val unit: String, expr: String, val
 object StandardPids {
     private fun p(pid: Int, name: String, unit: String, expr: String, dec: Int = 0) = PidDef(pid, name, unit, expr, dec)
 
+    private fun fuelStatus(code: Int): String = when (code) {
+        0 -> "нет данных"
+        1 -> "разомкнутый контур (прогрев)"
+        2 -> "замкнутый контур (по лямбда-датчику)"
+        4 -> "разомкнутый контур (нагрузка)"
+        8 -> "разомкнутый контур (неисправность)"
+        16 -> "замкнутый контур (датчик неисправен)"
+        else -> "код $code"
+    }
+
+    private fun o2Present(m: Int): String {
+        val names = mutableListOf<String>()
+        for (k in 0..3) if ((m and (1 shl k)) != 0) names += "B1S${k + 1}"
+        for (k in 0..3) if ((m and (1 shl (k + 4))) != 0) names += "B2S${k + 1}"
+        return if (names.isEmpty()) "нет" else names.joinToString(" ")
+    }
+
+    private fun obdStandard(code: Int): String = when (code) {
+        1 -> "OBD-II (CARB)"
+        2 -> "OBD (EPA)"
+        3 -> "OBD и OBD-II"
+        4 -> "OBD-I"
+        5 -> "не OBD"
+        6 -> "EOBD (Европа)"
+        7 -> "EOBD и OBD-II"
+        8 -> "EOBD и OBD"
+        9 -> "EOBD, OBD и OBD-II"
+        10 -> "JOBD (Япония)"
+        else -> "код $code"
+    }
+
     private val pct = "b(2)*100/255"
     private val trim = "(b(2)-128)*100/128"
 
     val all: List<PidDef> = listOf(
+        PidDef(0x03, "Состояние топливной системы", "", "") { b ->
+            if (b.size < 3) "—" else fuelStatus(b[2]) + (if (b.size > 3 && b[3] != 0) "; система 2: " + fuelStatus(b[3]) else "")
+        },
         p(0x04, "Нагрузка двигателя", "%", pct),
         p(0x05, "Температура охлаждающей жидкости", "°C", "b(2)-40"),
         p(0x06, "Краткосрочная коррекция топлива (банк 1)", "%", trim, 1),
@@ -37,6 +81,7 @@ object StandardPids {
         p(0x0F, "Температура воздуха на впуске", "°C", "b(2)-40"),
         p(0x10, "Расход воздуха (MAF)", "г/с", "u16(2)/100", 2),
         p(0x11, "Положение дросселя", "%", pct),
+        PidDef(0x13, "Кислородные датчики (установлены)", "", "") { b -> if (b.size < 3) "—" else o2Present(b[2]) },
         p(0x14, "Кислородный датчик B1S1", "В", "b(2)/200", 3),
         p(0x15, "Кислородный датчик B1S2", "В", "b(2)/200", 3),
         p(0x16, "Кислородный датчик B1S3", "В", "b(2)/200", 3),
@@ -45,6 +90,7 @@ object StandardPids {
         p(0x19, "Кислородный датчик B2S2", "В", "b(2)/200", 3),
         p(0x1A, "Кислородный датчик B2S3", "В", "b(2)/200", 3),
         p(0x1B, "Кислородный датчик B2S4", "В", "b(2)/200", 3),
+        PidDef(0x1C, "Стандарт диагностики", "", "") { b -> if (b.size < 3) "—" else obdStandard(b[2]) },
         p(0x1F, "Время работы двигателя", "с", "u16(2)"),
         p(0x21, "Пробег с горящей лампой Check Engine", "км", "u16(2)"),
         p(0x22, "Давление в топливной рейке (относительное)", "кПа", "u16(2)*79/1000", 1),

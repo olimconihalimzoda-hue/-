@@ -736,11 +736,16 @@ class DiagViewModel(private val app: Application) : AndroidViewModel(app) {
             }
 
             // готовность систем и лампа Check Engine
-            val mon = runCatching { e.query("0101") }.getOrNull()
-                ?.filterIsInstance<Reply.Data>()?.firstOrNull()
-            val st = mon?.let { com.evdiag.obd.Readiness.decode(it.bytes) }
+            // отвечают несколько блоков: берём тот, что сообщает больше всего мониторов (обычно двигатель, 7E8)
+            val states = runCatching { e.query("0101") }.getOrNull()
+                ?.filterIsInstance<Reply.Data>().orEmpty()
+                .mapNotNull { r -> com.evdiag.obd.Readiness.decode(r.bytes)?.let { r.ecu to it } }
+            val st = states.maxWithOrNull(
+                compareBy<Pair<String, com.evdiag.obd.MonitorStatus>>({ it.second.items.size }, { if (it.first == "7E8") 1 else 0 }),
+            )?.second
             if (st != null) {
-                scanInfo += if (st.milOn) "Лампа Check Engine: горит" else "Лампа Check Engine: не горит"
+                val milAny = states.any { it.second.milOn }
+                scanInfo += if (milAny) "Лампа Check Engine: горит" else "Лампа Check Engine: не горит"
                 scanInfo += "Кодов ошибок в блоке: ${st.dtcCount}"
                 scanInfo += "Тип двигателя: " + (if (st.diesel) "дизельный" else "бензиновый")
                 for ((n, ready) in st.items) scanInfo += n + ": " + (if (ready) "готов" else "не завершён")
@@ -748,6 +753,8 @@ class DiagViewModel(private val app: Application) : AndroidViewModel(app) {
 
             // значения всех поддерживаемых параметров
             val todo = supported.filter { it != 0x01 && it % 0x20 != 0 }
+            var kmSinceClear: Int? = null
+            var warmupsSinceClear: Int? = null
             for ((k, pid) in todo.withIndex()) {
                 scanProgress = "Читаю параметры: ${k + 1} из ${todo.size}"
                 val replies = runCatching { e.query("01" + "%02X".format(pid), retries = 0) }.getOrNull()
@@ -757,6 +764,22 @@ class DiagViewModel(private val app: Application) : AndroidViewModel(app) {
                     if (r.bytes.size < 3 || r.bytes[0] != 0x41 || r.bytes[1] != pid) continue
                     val text = def?.format(r.bytes) ?: com.evdiag.obd.StandardPids.rawHex(r.bytes)
                     scanRows += ScanRow(pid, def?.name ?: ("Параметр " + "%02X".format(pid)), text, ecuLabel(r.ecu))
+                    // счётчики после последнего сброса ошибок: берём из блока двигателя, а если его нет — из любого
+                    if (pid == 0x31 && r.bytes.size >= 4 && (r.ecu == "7E8" || kmSinceClear == null)) {
+                        kmSinceClear = (r.bytes[2] shl 8) or r.bytes[3]
+                    }
+                    if (pid == 0x30 && r.bytes.size >= 3 && (r.ecu == "7E8" || warmupsSinceClear == null)) {
+                        warmupsSinceClear = r.bytes[2]
+                    }
+                }
+            }
+            val km = kmSinceClear
+            if (km != null) {
+                val w = warmupsSinceClear
+                scanInfo += "Последний сброс ошибок: " + km + " км" + (if (w != null) " и " + w + " прогревов" else "") + " назад."
+                if (km < 300) {
+                    scanInfo += "Ошибки стирали недавно: это может скрывать неисправность, а готовность систем после сброса неполная. " +
+                        "Бывает и после обычного ремонта: уточните у владельца."
                 }
             }
 

@@ -151,9 +151,18 @@ class StandardPidsTest {
     @Test
     fun allFormulasParse() {
         for (d in StandardPids.all) {
+            if (!d.hasFormula) continue
             val v = d.value(intArrayOf(0x41, d.pid, 0x40, 0x40, 0x40, 0x40))
             assertNotNull("формула PID %02X не разобралась".format(d.pid), v)
         }
+    }
+
+    @Test
+    fun textPidsFromRealLog() {
+        assertEquals("замкнутый контур (по лямбда-датчику)", StandardPids.find(0x03)!!.format(intArrayOf(0x41, 0x03, 0x02, 0x00)))
+        assertEquals("B1S1 B1S2", StandardPids.find(0x13)!!.format(intArrayOf(0x41, 0x13, 0x03)))
+        assertEquals("EOBD (Европа)", StandardPids.find(0x1C)!!.format(intArrayOf(0x41, 0x1C, 0x06)))
+        assertEquals("0.750 В", StandardPids.find(0x14)!!.format(intArrayOf(0x41, 0x14, 0x96, 0xFF)))
     }
 
     @Test
