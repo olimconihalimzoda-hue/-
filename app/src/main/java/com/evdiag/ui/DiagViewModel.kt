@@ -305,9 +305,19 @@ class DiagViewModel(private val app: Application) : AndroidViewModel(app) {
             val backedUp = if (dtcs.isNotEmpty()) runCatching { saveDtcBackup() }.isSuccess else false
             e.selectEcu("7DF", null)
             e.query("04", retries = 0)
+            // проверяем результат: перечитываем коды, потому что блок может отказаться стирать (например, при работающем двигателе)
+            val left = runCatching { e.query("03", retries = 0) }.getOrNull()
+                ?.filterIsInstance<Reply.Data>().orEmpty()
+                .flatMap { Dtc.fromObdMode(it.bytes) }.distinct()
             dtcs.clear()
             dtcReadDone = false
-            toast = if (backedUp) "Ошибки сброшены. Копия кодов сохранена на телефоне." else "Ошибки сброшены."
+            toast = when {
+                left.isNotEmpty() ->
+                    "Не все ошибки стёрлись (осталось: " + left.joinToString(", ") +
+                        "). Заглушите двигатель, оставьте зажигание включённым и повторите."
+                backedUp -> "Ошибки сброшены. Копия кодов сохранена на телефоне."
+                else -> "Ошибки сброшены."
+            }
         }
     }
 
