@@ -8,6 +8,7 @@ import com.evdiag.obd.Reply
 import com.evdiag.obd.StandardPids
 import com.evdiag.profile.Formula
 import com.evdiag.transport.SimulatorTransport
+import com.evdiag.transport.Transport
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -306,6 +307,52 @@ class SimulatorTest {
             e.selectEcu("7E4", "7EC")
             val d = e.query("1902FF").single() as Reply.Data
             assertEquals("P0A80", Dtc.fromUds(d.bytes).single().code)
+        }
+    }
+}
+
+/** Транспорт, который можно «сломать»: имитирует разрыв Bluetooth (Broken pipe). */
+class FlakyTransport(private val inner: SimulatorTransport = SimulatorTransport()) : Transport {
+    var breakNextWrite = false
+    var opens = 0
+    override suspend fun open() { opens++; inner.open() }
+    override suspend fun write(text: String) {
+        if (breakNextWrite) {
+            breakNextWrite = false
+            throw java.io.IOException("Broken pipe")
+        }
+        inner.write(text)
+    }
+    override suspend fun readUntilPrompt(timeoutMs: Long): String = inner.readUntilPrompt(timeoutMs)
+    override fun close() { inner.close() }
+}
+
+class ReconnectTest {
+    @Test
+    fun queryRecoversAfterBrokenPipe() {
+        runBlocking {
+            val t = FlakyTransport()
+            val e = Elm327(t)
+            e.init("6")
+            e.selectEcu("7DF", null)
+            t.breakNextWrite = true
+            val d = e.query("010D").single() as Reply.Data
+            assertEquals(0x41, d.bytes[0])
+            assertEquals(0x0D, d.bytes[1])
+            assertEquals(2, t.opens)
+        }
+    }
+
+    @Test
+    fun headerIsRestoredAfterReconnect() {
+        runBlocking {
+            val t = FlakyTransport()
+            val e = Elm327(t)
+            e.init("6")
+            e.selectEcu("7E4", "7EC")
+            t.breakNextWrite = true
+            val d = e.query("220101").single() as Reply.Data
+            assertEquals(34, d.bytes.size)
         }
     }
 }

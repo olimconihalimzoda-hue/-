@@ -15,7 +15,12 @@ import androidx.lifecycle.viewModelScope
 import com.evdiag.data.AppSettings
 import com.evdiag.data.HistoryStore
 import com.evdiag.data.InspectionRecord
+import com.evdiag.domain.AlternatorCheck
 import com.evdiag.domain.Capacity
+import com.evdiag.domain.CheckResult
+import com.evdiag.domain.FuelTrimCheck
+import com.evdiag.domain.Mode06
+import com.evdiag.domain.WarmupCheck
 import com.evdiag.domain.Verdict
 import com.evdiag.domain.VerdictResult
 import com.evdiag.obd.Collector
@@ -115,7 +120,14 @@ class DiagViewModel(private val app: Application) : AndroidViewModel(app) {
     // ---------- Запись сессии ----------
     var sessionActive by mutableStateOf(false)
     var sessionInfo by mutableStateOf<SessionInfo?>(null)
+    val checkResults = mutableStateListOf<CheckResult>()
+    var checkProgress by mutableStateOf("")
+    private val altVals = mutableMapOf<String, Double>()
+    private val trimVals = mutableMapOf<String, Pair<Double?, Double?>>()
+    private var warmupStop = false
     private val samples = mutableListOf<Sample>()
+    private var genericCols: List<FieldDef> = emptyList()
+    private val genericRows = mutableListOf<Pair<Double, List<Double?>>>()
 
     // ---------- Настройки мастера ----------
     var inspectorName by mutableStateOf(settings.inspector)
@@ -578,10 +590,12 @@ class DiagViewModel(private val app: Application) : AndroidViewModel(app) {
         val roles = setOf("soc", "packV", "current", "temp")
         val fields = p.fields.filter { it.role in roles }
         if (fields.none { it.role == "soc" }) {
-            toast = "В профиле нет поля SOC: запись недоступна"
+            startGenericSession(p)
             return
         }
         samples.clear()
+        genericRows.clear()
+        genericCols = emptyList()
         sessionActive = true
         sessionInfo = null
         sessionJob = viewModelScope.launch {
@@ -623,6 +637,42 @@ class DiagViewModel(private val app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /** Запись для обычных машин (без SOC): пишем все числовые live-параметры раз в секунду. */
+    private fun startGenericSession(p: VehicleProfile) {
+        val cols = p.fields.filter { it.repeat <= 1 && it.group != "cells" }
+        if (cols.isEmpty()) {
+            toast = "В профиле нет параметров для записи"
+            return
+        }
+        samples.clear()
+        genericRows.clear()
+        genericCols = cols
+        sessionActive = true
+        sessionInfo = null
+        sessionJob = viewModelScope.launch {
+            val t0 = System.nanoTime()
+            while (isActive && sessionActive) {
+                if (busy) {
+                    delay(500)
+                    continue
+                }
+                try {
+                    pollOnce(cols)
+                } catch (ex: CancellationException) {
+                    throw ex
+                } catch (ex: Exception) {
+                    toast = "Запись остановлена: ${ex.message}"
+                    sessionActive = false
+                    break
+                }
+                val elapsed = (System.nanoTime() - t0) / 1e9
+                genericRows += Pair(elapsed, cols.map { nums[it.id] })
+                sessionInfo = SessionInfo(elapsed.toLong(), null, null, 0.0, null)
+                delay(1000)
+            }
+        }
+    }
+
     fun stopSession() {
         sessionActive = false
         sessionJob?.cancel()
@@ -630,10 +680,22 @@ class DiagViewModel(private val app: Application) : AndroidViewModel(app) {
     }
 
     fun exportSessionCsv(): File? {
-        if (samples.isEmpty()) return null
+        if (samples.isEmpty() && genericRows.isEmpty()) return null
         val dir = app.getExternalFilesDir("exports") ?: app.filesDir
         dir.mkdirs()
         val f = File(dir, "evdiag-session-${stamp()}.csv")
+        if (samples.isEmpty()) {
+            val sbg = StringBuilder("t_s")
+            for (c in genericCols) sbg.append(',').append(csv(c.name + (if (c.unit.isNotEmpty()) " (" + c.unit + ")" else "")))
+            sbg.append('\n')
+            for ((t, vals) in genericRows) {
+                sbg.append("%.1f".format(Locale.US, t))
+                for (v in vals) sbg.append(',').append(v ?: "")
+                sbg.append('\n')
+            }
+            f.writeText(sbg.toString())
+            return f
+        }
         val sb = StringBuilder("t_s,soc,voltage_V,current_A,temp_C\n")
         for (s in samples) {
             sb.append("%.1f".format(Locale.US, s.t)).append(',')
@@ -866,6 +928,11 @@ class DiagViewModel(private val app: Application) : AndroidViewModel(app) {
 
     // ---------- Бренд мастера ----------
 
+    fun setLanguage(tg: Boolean) {
+        settings.language = if (tg) "tg" else "ru"
+        Lang.tajik = tg
+    }
+
     fun saveBrand(name: String, comp: String, ph: String, defPrice: String) {
         inspectorName = name
         company = comp
@@ -907,6 +974,143 @@ class DiagViewModel(private val app: Application) : AndroidViewModel(app) {
     }
 
     // ---------- Служебное ----------
+
+    // ---------- Проверки (генератор, коррекции, прогрев, режим 06) ----------
+
+    private suspend fun readPidNum(e: Elm327, pid: Int): Double? {
+        val rs = runCatching { e.query("01" + "%02X".format(pid), retries = 0) }.getOrNull()
+            ?.filterIsInstance<Reply.Data>().orEmpty()
+        val r = rs.firstOrNull { it.bytes.size >= 3 && it.bytes[0] == 0x41 && it.bytes[1] == pid } ?: return null
+        return com.evdiag.obd.StandardPids.find(pid)?.value(r.bytes)
+    }
+
+    /** Среднее по нескольким замерам параметра (около 3 секунд). */
+    private suspend fun avgPid(e: Elm327, pid: Int, n: Int = 4): Double? {
+        val list = mutableListOf<Double>()
+        repeat(n) {
+            readPidNum(e, pid)?.let { list += it }
+            delay(600)
+        }
+        return if (list.isEmpty()) null else list.average()
+    }
+
+    fun resetChecks() {
+        altVals.clear()
+        trimVals.clear()
+        checkResults.clear()
+        checkProgress = ""
+        warmupStop = true
+    }
+
+    /** step: off, idle, rev, load. */
+    fun measureAlternator(step: String) = runExclusive {
+        val e = elm ?: return@runExclusive
+        checkProgress = "Замеряю…"
+        ioLock.withLock {
+            e.selectEcu("7DF", null)
+            val v = avgPid(e, 0x42) ?: run {
+                val t = runCatching { e.raw("ATRV", 3000) }.getOrNull().orEmpty()
+                Regex("[0-9]+[.,][0-9]+").find(t)?.value?.replace(',', '.')?.toDoubleOrNull()
+            }
+            val rpm = readPidNum(e, 0x0C)
+            if (v == null) {
+                toast = "Машина не отдала напряжение"
+            } else {
+                altVals[step] = v
+                if (step == "rev" && rpm != null && rpm < 1800) toast = "Обороты были ${rpm.toInt()}: держите около 2500"
+                if ((step == "idle" || step == "load") && rpm != null && rpm < 300) toast = "Двигатель не работает: для этого шага его нужно завести"
+            }
+        }
+        checkResults.clear()
+        checkResults.addAll(AlternatorCheck.evaluate(altVals["off"], altVals["idle"], altVals["rev"], altVals["load"]))
+        checkProgress = ""
+    }
+
+    /** step: idle или rev. */
+    fun measureTrims(step: String) = runExclusive {
+        val e = elm ?: return@runExclusive
+        checkProgress = "Замеряю…"
+        ioLock.withLock {
+            e.selectEcu("7DF", null)
+            val st = avgPid(e, 0x06)
+            val lt = avgPid(e, 0x07)
+            if (st == null && lt == null) toast = "Машина не отдала коррекции топлива" else trimVals[step] = Pair(st, lt)
+        }
+        val pts = listOfNotNull(
+            trimVals["idle"]?.let { FuelTrimCheck.Point("холостые", it.first, it.second) },
+            trimVals["rev"]?.let { FuelTrimCheck.Point("2500 об/мин", it.first, it.second) },
+        )
+        checkResults.clear()
+        checkResults.addAll(FuelTrimCheck.evaluate(pts))
+        checkProgress = ""
+    }
+
+    fun stopWarmup() {
+        warmupStop = true
+    }
+
+    fun runWarmup(maxMinutes: Int = 12) = runExclusive {
+        val e = elm ?: return@runExclusive
+        warmupStop = false
+        checkResults.clear()
+        var start: Double? = null
+        var last = 0.0
+        var to75: Int? = null
+        val t0 = System.nanoTime()
+        var sec = 0
+        while (!warmupStop && sec < maxMinutes * 60) {
+            val t = ioLock.withLock {
+                e.selectEcu("7DF", null)
+                readPidNum(e, 0x05)
+            }
+            if (t == null) {
+                toast = "Машина не отдала температуру"
+                break
+            }
+            if (start == null) start = t
+            last = t
+            sec = ((System.nanoTime() - t0) / 1e9).toInt()
+            if (to75 == null && t >= 75) {
+                to75 = sec
+                break
+            }
+            checkProgress = "Прогрев: %.0f °C, %d:%02d (нажмите «Остановить», чтобы закончить)".format(Locale.US, t, sec / 60, sec % 60)
+            delay(2000)
+        }
+        if (start != null) checkResults.addAll(WarmupCheck.evaluate(start, last, to75, sec))
+        checkProgress = ""
+    }
+
+    fun runMode06() = runExclusive {
+        val e = elm ?: return@runExclusive
+        checkResults.clear()
+        checkProgress = "Читаю самопроверки ЭБУ…"
+        val tests = mutableListOf<Mode06.Test>()
+        ioLock.withLock {
+            e.selectEcu("7DF", null)
+            var base = 0
+            val mids = sortedSetOf<Int>()
+            while (base <= 0xA0) {
+                val rs = runCatching { e.query("06" + "%02X".format(base), retries = 0) }.getOrNull()
+                    ?.filterIsInstance<Reply.Data>().orEmpty()
+                val r = rs.firstOrNull { it.bytes.size >= 6 && it.bytes[0] == 0x46 } ?: break
+                var mask = 0L
+                for (k in 0 until 4) mask = (mask shl 8) or r.bytes[2 + k].toLong()
+                for (b in 0 until 32) if ((mask shr (31 - b)) and 1L == 1L) mids += base + b + 1
+                if ((mask and 1L) == 0L) break
+                base += 0x20
+            }
+            val todo = mids.filter { it % 0x20 != 0 }
+            for ((k, mid) in todo.withIndex()) {
+                checkProgress = "Самопроверки: ${k + 1} из ${todo.size}"
+                val rs = runCatching { e.query("06" + "%02X".format(mid), retries = 0) }.getOrNull()
+                    ?.filterIsInstance<Reply.Data>().orEmpty()
+                for (r in rs) if (r.bytes.isNotEmpty() && r.bytes[0] == 0x46) tests += Mode06.parse(r.bytes)
+            }
+        }
+        checkResults.addAll(Mode06.summarize(tests))
+        checkProgress = ""
+    }
 
     private fun runExclusive(block: suspend () -> Unit) {
         if (busy || !connected) return

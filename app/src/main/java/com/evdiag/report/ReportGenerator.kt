@@ -10,6 +10,7 @@ import android.graphics.Typeface
 import android.graphics.pdf.PdfDocument
 import com.evdiag.domain.Level
 import com.evdiag.domain.VerdictResult
+import com.evdiag.ui.Lang
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.EncodeHintType
 import com.google.zxing.qrcode.QRCodeWriter
@@ -125,8 +126,8 @@ object ReportGenerator {
         fun endPage() {
             val c = page!!.canvas
             c.drawLine(M, H - 40f, W - M, H - 40f, Paint().apply { color = Color.rgb(210, 220, 224); strokeWidth = 1f })
-            c.drawText("Отчёт носит справочный характер и не заменяет диагностику в сервисе.", M, H - 26f, small)
-            c.drawText("${d.reportId} · стр. $pageNo", W - M - 120f, H - 14f, small)
+            c.drawT("Отчёт носит справочный характер и не заменяет диагностику в сервисе.", M, H - 26f, small)
+            c.drawT("${d.reportId} · стр. $pageNo", W - M - 120f, H - 14f, small)
             doc.finishPage(page!!)
         }
 
@@ -137,10 +138,10 @@ object ReportGenerator {
             }
         }
 
-        fun text(t: String, p: Paint, gap: Float = 15f) {
-            for (ln in wrap(t, p, pw)) {
+        fun text(t0: String, p: Paint, gap: Float = 15f) {
+            for (ln in wrap(Lang.tr(t0), p, pw)) {
                 ensure(gap)
-                page!!.canvas.drawText(ln, M, y + p.textSize, p)
+                page!!.canvas.drawT(ln, M, y + p.textSize, p)
                 y += gap
             }
         }
@@ -148,7 +149,7 @@ object ReportGenerator {
         fun section(name: String) {
             ensure(34f)
             y += 10f
-            page!!.canvas.drawText(name, M, y + head.textSize, head)
+            page!!.canvas.drawT(name, M, y + head.textSize, head)
             y += 24f
         }
 
@@ -164,14 +165,14 @@ object ReportGenerator {
             tx = M + 74f
         }
         val brand = d.company.ifBlank { d.inspector }.ifBlank { "EV Diag" }
-        c0.drawText(brand, tx, 42f, paint(18f, Color.WHITE, true))
+        c0.drawT(brand, tx, 42f, paint(18f, Color.WHITE, true))
         var by = 60f
         if (d.company.isNotBlank() && d.inspector.isNotBlank()) {
-            c0.drawText(d.inspector, tx, by, paint(11f, Color.rgb(190, 210, 218)))
+            c0.drawT(d.inspector, tx, by, paint(11f, Color.rgb(190, 210, 218)))
             by += 15f
         }
-        if (d.phone.isNotBlank()) c0.drawText(d.phone, tx, by, paint(11f, Color.rgb(190, 210, 218)))
-        c0.drawText("EV Diag", W - M - 52f, 30f, paint(11f, Color.rgb(46, 230, 166), true))
+        if (d.phone.isNotBlank()) c0.drawT(d.phone, tx, by, paint(11f, Color.rgb(190, 210, 218)))
+        c0.drawT("EV Diag", W - M - 52f, 30f, paint(11f, Color.rgb(46, 230, 166), true))
         y = 96f + 22f
 
         // ---- заголовок и QR ----
@@ -179,17 +180,17 @@ object ReportGenerator {
         val qrFull = qrText + "|" + sha8(qrText + "evdiag")
         val qrSize = 74f
         drawQr(c0, qrFull, W - M - qrSize, y, qrSize)
-        page!!.canvas.drawText("Проверка электромобиля", M, y + 20f, title)
-        page!!.canvas.drawText("Отчёт № ${d.reportId} от $dateStr", M, y + 40f, paint(11f, gray))
-        page!!.canvas.drawText("QR содержит данные отчёта и контрольную сумму.", M, y + 58f, small)
+        page!!.canvas.drawT("Проверка электромобиля", M, y + 20f, title)
+        page!!.canvas.drawT("Отчёт № ${d.reportId} от $dateStr", M, y + 40f, paint(11f, gray))
+        page!!.canvas.drawT("QR содержит данные отчёта и контрольную сумму.", M, y + 58f, small)
         y += qrSize + 18f
 
         // ---- данные автомобиля ----
         fun row(k: String, v: String) {
             if (v.isBlank()) return
             ensure(16f)
-            page!!.canvas.drawText(k, M, y + 10f, label)
-            page!!.canvas.drawText(v, M + 110f, y + 11f, value)
+            page!!.canvas.drawT(k, M, y + 10f, label)
+            page!!.canvas.drawT(v, M + 110f, y + 11f, value)
             y += 16f
         }
         row("Автомобиль", d.vehicle)
@@ -201,7 +202,7 @@ object ReportGenerator {
             ensure(34f)
             val cd = page!!.canvas
             cd.drawRoundRect(RectF(M, y, W - M, y + 28f), 8f, 8f, Paint().apply { color = Color.rgb(224, 80, 79) })
-            cd.drawText(
+            cd.drawT(
                 "ДЕМО-ДАННЫЕ: получено в симуляторе, не является проверкой реального автомобиля",
                 M + 12f, y + 18f, paint(10f, Color.WHITE, true),
             )
@@ -223,8 +224,8 @@ object ReportGenerator {
             val fill = Paint().apply { color = Color.argb(34, Color.red(lc), Color.green(lc), Color.blue(lc)) }
             c.drawRoundRect(RectF(M, y, W - M, y + boxH), 14f, 14f, fill)
             c.drawRoundRect(RectF(M, y, M + 6f, y + boxH), 3f, 3f, Paint().apply { color = lc })
-            c.drawText("Итог проверки", M + 18f, y + 20f, paint(9f, gray))
-            c.drawText(d.verdict.title, M + 18f, y + 40f, paint(17f, lc, true))
+            c.drawT("Итог проверки", M + 18f, y + 20f, paint(9f, gray))
+            c.drawT(d.verdict.title, M + 18f, y + 40f, paint(17f, lc, true))
             // три огня светофора
             val lights = listOf(Level.RED, Level.YELLOW, Level.GREEN)
             for ((i, lv) in lights.withIndex()) {
@@ -238,7 +239,7 @@ object ReportGenerator {
             }
             var ly = y + 62f
             for (ln in reasonLines) {
-                c.drawText(ln, M + 18f, ly, body)
+                c.drawT(ln, M + 18f, ly, body)
                 ly += 15f
             }
         }
@@ -251,8 +252,8 @@ object ReportGenerator {
             for ((k, v) in d.indicators) {
                 if (col == 0) ensure(32f)
                 val x = M + col * (pw / 2f)
-                page!!.canvas.drawText(k, x, y + 9f, label)
-                page!!.canvas.drawText(v, x, y + 26f, value)
+                page!!.canvas.drawT(k, x, y + 9f, label)
+                page!!.canvas.drawT(v, x, y + 26f, value)
                 col++
                 if (col == 2) {
                     col = 0
@@ -288,7 +289,7 @@ object ReportGenerator {
                 c.drawRect(x, y + chartH - h, x + bw, y + chartH, Paint().apply { color = col })
             }
             y += chartH + 14f
-            c.drawText(
+            c.drawT(
                 "ячеек: $n · мин %.3f · макс %.3f · разброс %.0f мВ".format(Locale.US, mn, mx, (mx - mn) * 1000.0),
                 M, y, small,
             )
@@ -309,3 +310,5 @@ object ReportGenerator {
         return out
     }
 }
+
+private fun Canvas.drawT(t: String, x: Float, y: Float, p: Paint) = drawText(Lang.tr(t), x, y, p)

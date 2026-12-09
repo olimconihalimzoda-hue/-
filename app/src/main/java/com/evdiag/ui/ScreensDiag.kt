@@ -22,7 +22,6 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ScrollableTabRow
 import androidx.compose.material3.Tab
-import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -47,7 +46,7 @@ private fun fmtDuration(sec: Long): String = "%d:%02d".format(Locale.US, sec / 6
 @Composable
 fun DiagnosticsScreen(vm: DiagViewModel) {
     var sub by remember { mutableIntStateOf(0) }
-    val titles = listOf("Ошибки", "Батарея", "Live", "Запись", "Скан")
+    val titles = listOf("Ошибки", "Батарея", "Live", "Запись", "Скан", "Проверки")
     Column(Modifier.fillMaxSize()) {
         ScrollableTabRow(selectedTabIndex = sub, containerColor = Color.Transparent, edgePadding = 8.dp) {
             titles.forEachIndexed { i, t ->
@@ -60,7 +59,8 @@ fun DiagnosticsScreen(vm: DiagViewModel) {
                 1 -> BatteryTab(vm)
                 2 -> LiveTab(vm)
                 3 -> SessionTab(vm)
-                else -> ScanTab(vm)
+                4 -> ScanTab(vm)
+                else -> ChecksTab(vm)
             }
         }
     }
@@ -230,9 +230,9 @@ private fun SessionTab(vm: DiagViewModel) {
         AppCard {
             SectionTitle("Запись сессии")
             InfoText(
-                "Во время зарядки или поездки приложение раз в секунду записывает SOC, напряжение и ток. " +
+                "Во время зарядки или поездки приложение раз в секунду записывает данные. У электромобилей — SOC, напряжение и ток. " +
                     "По набранной энергии и изменению SOC оценивается ёмкость батареи (приблизительно). " +
-                    "Нужен профиль с полями soc, packV и current.",
+                    "Для обычных машин (без батареи) записываются все live-параметры: скорость, обороты, температура, напряжение и т. д. — их можно выгрузить в CSV.",
             )
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (vm.sessionActive) {
@@ -255,7 +255,9 @@ private fun SessionTab(vm: DiagViewModel) {
             }
         }
         val s = vm.sessionInfo
-        if (s != null) {
+        if (s != null && s.socStart == null) {
+            AppCard { Text("Идёт запись: ${fmtDuration(s.seconds)}", fontWeight = FontWeight.SemiBold) }
+        } else if (s != null) {
             AppCard {
                 val est = s.estimate
                 TileGrid(
@@ -269,6 +271,69 @@ private fun SessionTab(vm: DiagViewModel) {
                 )
                 val soh = est?.sohPercent
                 if (soh != null) Text("Оценка SOH по ёмкости: %.0f%%".format(Locale.US, soh), fontWeight = FontWeight.SemiBold)
+            }
+        }
+    }
+}
+
+
+@Composable
+private fun ChecksTab(vm: DiagViewModel) {
+    var mode by remember { mutableIntStateOf(0) }
+    val names = listOf("Генератор", "Коррекции", "Прогрев", "Самопроверки ЭБУ")
+    val ok = vm.connected && !vm.busy
+    Column(
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        ScrollableTabRow(selectedTabIndex = mode, containerColor = Color.Transparent, edgePadding = 0.dp) {
+            names.forEachIndexed { i, t ->
+                Tab(
+                    selected = mode == i,
+                    onClick = { mode = i; vm.resetChecks() },
+                    text = { Text(t, maxLines = 1, softWrap = false, fontSize = 13.sp) },
+                )
+            }
+        }
+        AppCard {
+            when (mode) {
+                0 -> {
+                    SectionTitle("Тест генератора и аккумулятора")
+                    InfoText("Делайте шаги по порядку. Каждый замер занимает около 3 секунд. Для последнего шага включите свет, печку и обогрев на максимум.")
+                    ActionButton("1. Двигатель выключен", Icons.Rounded.PlayArrow, onClick = { vm.measureAlternator("off") }, enabled = ok, filled = false)
+                    ActionButton("2. Холостые", Icons.Rounded.PlayArrow, onClick = { vm.measureAlternator("idle") }, enabled = ok, filled = false)
+                    ActionButton("3. Держите 2500 об/мин", Icons.Rounded.PlayArrow, onClick = { vm.measureAlternator("rev") }, enabled = ok, filled = false)
+                    ActionButton("4. Холостые с нагрузкой", Icons.Rounded.PlayArrow, onClick = { vm.measureAlternator("load") }, enabled = ok, filled = false)
+                }
+                1 -> {
+                    SectionTitle("Топливные коррекции")
+                    InfoText("Прогрейте двигатель до рабочей температуры. Замерьте на холостых, затем на 2500 об/мин: по разнице видно подсос воздуха и проблемы с топливом.")
+                    ActionButton("1. Холостые", Icons.Rounded.PlayArrow, onClick = { vm.measureTrims("idle") }, enabled = ok, filled = false)
+                    ActionButton("2. Держите 2500 об/мин", Icons.Rounded.PlayArrow, onClick = { vm.measureTrims("rev") }, enabled = ok, filled = false)
+                }
+                2 -> {
+                    SectionTitle("Тест прогрева")
+                    InfoText("Запускайте на холодном двигателе. Приложение следит за температурой и засекает, за сколько он дойдёт до 75 °C (до 12 минут).")
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        ActionButton("Начать", Icons.Rounded.PlayArrow, onClick = { vm.runWarmup() }, enabled = ok)
+                        ActionButton("Остановить", Icons.Rounded.Stop, onClick = { vm.stopWarmup() }, enabled = vm.connected, filled = false)
+                    }
+                }
+                else -> {
+                    SectionTitle("Самопроверки ЭБУ (режим 06)")
+                    InfoText("Блок управления сам тестирует катализатор, лямбда-датчики и пропуски зажигания. Приложение показывает, какие тесты не пройдены. Не все машины отдают эти данные.")
+                    ActionButton("Прочитать", Icons.Rounded.Search, onClick = { vm.runMode06() }, enabled = ok)
+                }
+            }
+            if (vm.checkProgress.isNotEmpty()) Text(vm.checkProgress)
+        }
+        if (vm.checkResults.isNotEmpty()) {
+            AppCard {
+                vm.checkResults.forEach { r ->
+                    val mark = when (r.level) { 0 -> "✅"; 1 -> "⚠️"; 2 -> "❌"; else -> "ℹ️" }
+                    Text("$mark ${r.title}", fontWeight = FontWeight.SemiBold)
+                    Text(r.text)
+                }
             }
         }
     }

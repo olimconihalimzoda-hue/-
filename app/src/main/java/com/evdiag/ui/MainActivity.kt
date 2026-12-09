@@ -3,6 +3,7 @@ package com.evdiag.ui
 import android.os.Bundle
 import android.widget.Toast
 import androidx.activity.ComponentActivity
+import com.evdiag.data.AppSettings
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.background
@@ -27,7 +28,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -47,6 +47,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        Lang.tajik = AppSettings(this).language == "tg"
         setContent { EVTheme { App() } }
     }
 }
@@ -68,7 +69,7 @@ fun App(vm: DiagViewModel = viewModel()) {
     LaunchedEffect(vm.toast) {
         val t = vm.toast
         if (t != null) {
-            Toast.makeText(ctx, t, Toast.LENGTH_LONG).show()
+            Toast.makeText(ctx, Lang.tr(t), Toast.LENGTH_LONG).show()
             vm.toast = null
         }
     }

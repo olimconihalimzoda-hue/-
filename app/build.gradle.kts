@@ -12,8 +12,8 @@ android {
         applicationId = "com.evdiag"
         minSdk = 26
         targetSdk = 35
-        versionCode = 13
-        versionName = "0.4.4"
+        versionCode = 15
+        versionName = "0.5.0"
     }
 
     // Постоянный ключ подписи отладочной сборки: все сборки подписываются одним и тем же ключом,

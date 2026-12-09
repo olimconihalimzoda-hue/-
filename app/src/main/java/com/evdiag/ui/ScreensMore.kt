@@ -28,7 +28,6 @@ import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -54,7 +53,7 @@ fun MoreScreen(vm: DiagViewModel) {
         "brand" -> SubPage("Мой бренд", { sub = null }) { BrandScreen(vm) }
         "profiles" -> SubPage("Профили автомобилей", { sub = null }) { ProfilesScreen(vm) }
         "about" -> SubPage("О приложении", { sub = null }) { AboutScreen() }
-        else -> MoreMenu { sub = it }
+        else -> MoreMenu(vm) { sub = it }
     }
 }
 
@@ -83,7 +82,7 @@ private fun MenuRow(icon: ImageVector, title: String, subtitle: String, onClick:
 }
 
 @Composable
-private fun MoreMenu(open: (String) -> Unit) {
+private fun MoreMenu(vm: DiagViewModel, open: (String) -> Unit) {
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -92,6 +91,11 @@ private fun MoreMenu(open: (String) -> Unit) {
         MenuRow(Icons.Rounded.Edit, "Мой бренд", "Имя, компания, телефон и логотип для отчётов") { open("brand") }
         MenuRow(Icons.Rounded.DirectionsCar, "Профили автомобилей", "Обновление из интернета и импорт из файла") { open("profiles") }
         MenuRow(Icons.Rounded.Code, "Консоль", "Команды чтения и журнал обмена с адаптером") { open("console") }
+        MenuRow(
+            Icons.Rounded.Edit,
+            if (Lang.tajik) "Забон: Тоҷикӣ (пахш кунед — Русский)" else "Язык: Русский (нажмите — Тоҷикӣ)",
+            if (Lang.tajik) "Забони барнома ва ҳисобот" else "Язык приложения и отчётов (русский / таджикский)",
+        ) { vm.setLanguage(!Lang.tajik) }
         MenuRow(Icons.Rounded.Info, "О приложении", "Версия, ограничения и конфиденциальность") { open("about") }
     }
 }

@@ -25,6 +25,10 @@ class AppSettings(ctx: Context) {
         get() = sp.getString("defaultPrice", "") ?: ""
         set(v) { sp.edit().putString("defaultPrice", v).apply() }
 
+    var language: String
+        get() = sp.getString("language", "ru") ?: "ru"
+        set(v) { sp.edit().putString("language", v).apply() }
+
     var updateUrl: String
         get() = sp.getString("updateUrl", DEFAULT_UPDATE_URL) ?: DEFAULT_UPDATE_URL
         set(v) { sp.edit().putString("updateUrl", v).apply() }
