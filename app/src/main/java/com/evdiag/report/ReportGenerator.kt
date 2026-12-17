@@ -8,7 +8,9 @@ import android.graphics.Paint
 import android.graphics.RectF
 import android.graphics.Typeface
 import android.graphics.pdf.PdfDocument
+import com.evdiag.domain.CheckResult
 import com.evdiag.domain.Level
+import com.evdiag.domain.Mark
 import com.evdiag.domain.VerdictResult
 import com.evdiag.ui.Lang
 import com.google.zxing.BarcodeFormat
@@ -39,6 +41,10 @@ class ReportData(
     val cells: List<Double>,
     val dtcLines: List<String>,
     val demo: Boolean = false,
+    val autoFindings: List<CheckResult> = emptyList(),
+    val checklist: List<Triple<String, String, Mark>> = emptyList(),
+    val notes: String = "",
+    val photoPaths: List<String> = emptyList(),
 )
 
 object ReportGenerator {
@@ -52,6 +58,13 @@ object ReportGenerator {
         Level.YELLOW -> Color.rgb(233, 168, 28)
         Level.RED -> Color.rgb(224, 80, 79)
         Level.GRAY -> Color.rgb(127, 146, 155)
+    }
+
+    private fun findingColor(level: Int): Int = when (level) {
+        0 -> Color.rgb(31, 182, 122)
+        1 -> Color.rgb(233, 168, 28)
+        2 -> Color.rgb(224, 80, 79)
+        else -> Color.rgb(127, 146, 155)
     }
 
     private fun paint(size: Float, color: Int, bold: Boolean = false): Paint = Paint().apply {
@@ -300,6 +313,94 @@ object ReportGenerator {
         section("Коды неисправностей")
         if (d.dtcLines.isEmpty()) text("Ошибок не обнаружено или чтение не выполнялось.", body)
         else d.dtcLines.forEach { text("• $it", body) }
+
+        // ---- автоматические проверки ----
+        if (d.autoFindings.isNotEmpty()) {
+            section("Автоматические проверки")
+            for (r in d.autoFindings) {
+                val lines = wrap(Lang.tr(r.text), body, pw - 20f)
+                ensure(16f + lines.size * 14f)
+                val cc = page!!.canvas
+                cc.drawCircle(M + 5f, y + 7f, 4f, Paint().apply { isAntiAlias = true; color = findingColor(r.level) })
+                cc.drawT(r.title, M + 16f, y + 11f, paint(11f, dark, true))
+                y += 15f
+                for (ln in lines) {
+                    cc.drawT(ln, M + 16f, y + 10f, body)
+                    y += 14f
+                }
+                y += 4f
+            }
+        }
+
+        // ---- осмотр автомобиля ----
+        if (d.checklist.any { it.third != Mark.NONE }) {
+            section("Осмотр автомобиля")
+            var lastSection = ""
+            for ((sec, title0, mark) in d.checklist) {
+                if (sec != lastSection) {
+                    lastSection = sec
+                    ensure(30f)
+                    y += 4f
+                    page!!.canvas.drawT(sec, M, y + 10f, paint(10f, gray, true))
+                    y += 16f
+                }
+                val lines = wrap(Lang.tr(title0), body, pw - 120f)
+                ensure(lines.size * 14f + 4f)
+                val cc = page!!.canvas
+                val col = when (mark) {
+                    Mark.OK -> Color.rgb(31, 182, 122)
+                    Mark.NOTE -> Color.rgb(233, 168, 28)
+                    Mark.BAD -> Color.rgb(224, 80, 79)
+                    Mark.NONE -> Color.rgb(170, 185, 192)
+                }
+                val word = when (mark) {
+                    Mark.OK -> "в порядке"
+                    Mark.NOTE -> "замечание"
+                    Mark.BAD -> "проблема"
+                    Mark.NONE -> "не проверено"
+                }
+                cc.drawCircle(M + 5f, y + 7f, 4f, Paint().apply { isAntiAlias = true; color = col })
+                var ly = y
+                for (ln in lines) {
+                    cc.drawT(ln, M + 16f, ly + 11f, body)
+                    ly += 14f
+                }
+                cc.drawT(word, W - M - 80f, y + 11f, paint(10f, col, true))
+                y = ly + 3f
+            }
+        }
+
+        // ---- заметки ----
+        if (d.notes.isNotBlank()) {
+            section("Заметки мастера")
+            text(d.notes, body)
+        }
+
+        // ---- фото ----
+        if (d.photoPaths.isNotEmpty()) {
+            section("Фото")
+            val cellW = (pw - 10f) / 2f
+            var col = 0
+            var rowH = 0f
+            for (path in d.photoPaths) {
+                val bmp = runCatching { BitmapFactory.decodeFile(path) }.getOrNull() ?: continue
+                val ratio = bmp.height.toFloat() / bmp.width.toFloat()
+                val h = (cellW * ratio).coerceAtMost(190f)
+                val w = if (cellW * ratio > 190f) 190f / ratio else cellW
+                if (col == 0) ensure(h + 8f)
+                val x = M + col * (cellW + 10f)
+                page!!.canvas.drawBitmap(bmp, null, RectF(x, y, x + w, y + h), Paint().apply { isFilterBitmap = true })
+                bmp.recycle()
+                rowH = maxOf(rowH, h)
+                col++
+                if (col == 2) {
+                    col = 0
+                    y += rowH + 8f
+                    rowH = 0f
+                }
+            }
+            if (col != 0) y += rowH + 8f
+        }
 
         endPage()
         val dir = ctx.getExternalFilesDir("reports") ?: ctx.filesDir

@@ -1,5 +1,19 @@
 package com.evdiag.ui
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.unit.sp
+import com.evdiag.domain.InspectionChecklist
+import com.evdiag.domain.Mark
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -45,19 +59,71 @@ import androidx.compose.ui.unit.dp
 import com.evdiag.data.InspectionRecord
 import com.evdiag.data.FileShare
 import com.evdiag.domain.Level
+import android.graphics.BitmapFactory
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
 @Composable
+private fun MarkChip(label: String, selected: Boolean, color: Color, onClick: () -> Unit) {
+    Box(
+        Modifier
+            .clip(RoundedCornerShape(10.dp))
+            .background(if (selected) color else MaterialTheme.colorScheme.surface)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 7.dp),
+    ) {
+        Text(
+            label, fontSize = 12.sp, fontWeight = FontWeight.SemiBold,
+            color = if (selected) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+}
+
+@Composable
+private fun ChecklistRow(vm: DiagViewModel, id: String, title: String) {
+    val cur = vm.marks[id] ?: Mark.NONE
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text(title, style = MaterialTheme.typography.bodyMedium)
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            MarkChip("В порядке", cur == Mark.OK, levelColor(Level.GREEN)) { vm.setMark(id, if (cur == Mark.OK) Mark.NONE else Mark.OK) }
+            MarkChip("Замечание", cur == Mark.NOTE, levelColor(Level.YELLOW)) { vm.setMark(id, if (cur == Mark.NOTE) Mark.NONE else Mark.NOTE) }
+            MarkChip("Проблема", cur == Mark.BAD, levelColor(Level.RED)) { vm.setMark(id, if (cur == Mark.BAD) Mark.NONE else Mark.BAD) }
+        }
+    }
+}
+
+@Composable
+private fun PhotoThumb(f: File, onRemove: () -> Unit) {
+    val bmp = remember(f.absolutePath) {
+        runCatching {
+            val o = BitmapFactory.Options().apply { inSampleSize = 8 }
+            BitmapFactory.decodeFile(f.absolutePath, o)?.asImageBitmap()
+        }.getOrNull()
+    }
+    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+        if (bmp != null) {
+            Image(bmp, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.size(84.dp).clip(RoundedCornerShape(12.dp)))
+        } else {
+            Box(Modifier.size(84.dp).clip(RoundedCornerShape(12.dp)).background(MaterialTheme.colorScheme.surface))
+        }
+        TextButton(onClick = onRemove) { Text("Убрать", fontSize = 12.sp) }
+    }
+}
+
+@Composable
 fun InspectionScreen(vm: DiagViewModel) {
     val ctx = LocalContext.current
+    val photoPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetMultipleContents()) { uris ->
+        if (uris.isNotEmpty()) vm.addPhotos(uris)
+    }
+    val started = vm.inspectionDone || vm.marks.isNotEmpty() || vm.manualSoh.isNotBlank()
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-        HeaderBanner("Проверка перед покупкой", "Диагностика, оценка батареи и PDF-отчёт для клиента")
+        HeaderBanner("Проверка электромобиля", "Автопроверка, осмотр, фото и PDF-отчёт для клиента")
 
         AppCard {
             SectionTitle("Данные проверки")
@@ -80,17 +146,58 @@ fun InspectionScreen(vm: DiagViewModel) {
                 )
             }
             ActionButton(
-                "Запустить проверку", Icons.Rounded.CheckCircle,
+                "Запустить автопроверку", Icons.Rounded.CheckCircle,
                 onClick = { vm.runInspection() },
                 enabled = vm.connected && !vm.busy,
                 modifier = Modifier.fillMaxWidth(),
             )
-            if (!vm.connected) InfoText("Сначала подключитесь к адаптеру на вкладке «Подключение» или запустите симулятор.")
+            if (vm.inspectionProgress.isNotEmpty()) InfoText(vm.inspectionProgress)
+            if (!vm.connected) InfoText("Сначала подключитесь к адаптеру на вкладке «Связь» или запустите симулятор. Осмотр ниже можно заполнять и без адаптера.")
+            ActionButton(
+                "Новая проверка", Icons.Rounded.Refresh,
+                onClick = { vm.newInspection() },
+                filled = false,
+            )
+        }
+
+        AppCard {
+            SectionTitle("Батарея по данным автомобиля")
+            InfoText(
+                "Если приложение ещё не умеет читать батарею этой модели, посмотрите состояние батареи (SOH, «здоровье») " +
+                    "в меню или на экране автомобиля и впишите сюда: оно попадёт в итог и отчёт.",
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    vm.manualSoh, { vm.manualSoh = it },
+                    label = { Text("SOH, %") }, singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    modifier = Modifier.weight(1f),
+                )
+                OutlinedTextField(
+                    vm.rangeKm, { vm.rangeKm = it },
+                    label = { Text("Запас хода при 100%, км") }, singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    modifier = Modifier.weight(1f),
+                )
+            }
+        }
+
+        if (started) {
+            val v = vm.verdict()
+            VerdictCard(v)
         }
 
         if (vm.inspectionDone) {
-            val v = vm.verdict()
-            VerdictCard(v)
+            if (vm.autoFindings.isNotEmpty()) {
+                AppCard {
+                    SectionTitle("Автоматические проверки")
+                    for (r in vm.autoFindings) {
+                        val mark = when (r.level) { 0 -> "✅"; 1 -> "⚠️"; 2 -> "❌"; else -> "ℹ️" }
+                        Text("$mark ${r.title}", fontWeight = FontWeight.SemiBold)
+                        Text(r.text, style = MaterialTheme.typography.bodyMedium)
+                    }
+                }
+            }
             AppCard {
                 Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
                     BatteryGauge(vm.numByRole("soc"))
@@ -120,6 +227,49 @@ fun InspectionScreen(vm: DiagViewModel) {
                     for (d in vm.dtcs) Text("${d.code} — ${d.description}")
                 }
             }
+        }
+
+        AppCard {
+            SectionTitle("Осмотр автомобиля")
+            InfoText(
+                "То, что нельзя прочитать через адаптер. Нажмите на отметку у каждого пункта: " +
+                    "«Замечание» и «Проблема» попадают в итог и в PDF. Проверено: " +
+                    "${InspectionChecklist.checkedCount(vm.marks)} из ${InspectionChecklist.items.size}.",
+            )
+            for (sec in InspectionChecklist.sections) {
+                Text(sec, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.primary)
+                for (it in InspectionChecklist.items.filter { x -> x.section == sec }) {
+                    ChecklistRow(vm, it.id, it.title)
+                }
+            }
+        }
+
+        AppCard {
+            SectionTitle("Заметки")
+            OutlinedTextField(
+                vm.notes, { vm.notes = it },
+                label = { Text("Что ещё заметили при осмотре") },
+                maxLines = 6, modifier = Modifier.fillMaxWidth(),
+            )
+        }
+
+        AppCard {
+            SectionTitle("Фото")
+            InfoText("До 8 фото: кузов, днище, порт зарядки, приборная панель. Они попадут в PDF.")
+            if (vm.photos.isNotEmpty()) {
+                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    for (f in vm.photos.toList()) PhotoThumb(f) { vm.removePhoto(f) }
+                }
+            }
+            ActionButton(
+                "Добавить фото", Icons.Rounded.Add,
+                onClick = { photoPicker.launch("image/*") },
+                enabled = vm.photos.size < 8,
+                filled = false,
+            )
+        }
+
+        if (started) {
             AppCard {
                 SectionTitle("Отчёт")
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

@@ -83,7 +83,7 @@ fun App(vm: DiagViewModel = viewModel()) {
                         selected = tab == i,
                         onClick = { tab = i },
                         icon = { Icon(item.icon, contentDescription = item.label) },
-                        label = { Text(item.label, maxLines = 1, softWrap = false, fontSize = 10.sp) },
+                        label = { Text(item.label, maxLines = 1, softWrap = false, fontSize = 9.sp) },
                     )
                 }
             }

@@ -19,9 +19,12 @@ import com.evdiag.domain.AlternatorCheck
 import com.evdiag.domain.Capacity
 import com.evdiag.domain.CheckResult
 import com.evdiag.domain.FuelTrimCheck
+import com.evdiag.domain.InspectionChecklist
+import com.evdiag.domain.Mark
 import com.evdiag.domain.Mode06
 import com.evdiag.domain.WarmupCheck
 import com.evdiag.domain.Verdict
+import com.evdiag.domain.VerdictMerge
 import com.evdiag.domain.VerdictResult
 import com.evdiag.obd.Collector
 import com.evdiag.obd.Dtc
@@ -120,6 +123,13 @@ class DiagViewModel(private val app: Application) : AndroidViewModel(app) {
     // ---------- Запись сессии ----------
     var sessionActive by mutableStateOf(false)
     var sessionInfo by mutableStateOf<SessionInfo?>(null)
+    val autoFindings = mutableStateListOf<CheckResult>()
+    var inspectionProgress by mutableStateOf("")
+    val marks = mutableStateMapOf<String, Mark>()
+    var manualSoh by mutableStateOf("")
+    var rangeKm by mutableStateOf("")
+    var notes by mutableStateOf("")
+    val photos = mutableStateListOf<File>()
     val checkResults = mutableStateListOf<CheckResult>()
     var checkProgress by mutableStateOf("")
     private val altVals = mutableMapOf<String, Double>()
@@ -367,8 +377,13 @@ class DiagViewModel(private val app: Application) : AndroidViewModel(app) {
         return if (c.size >= 2) (c.max() - c.min()) * 1000.0 else null
     }
 
-    fun verdict(): VerdictResult =
-        Verdict.evaluate(numByRole("soh"), spreadMv(), dtcs.map { it.code }, dtcReadDone)
+    /** SOH, введённый вручную по данным приборной панели или меню автомобиля. */
+    fun manualSohValue(): Double? = manualSoh.replace(',', '.').trim().toDoubleOrNull()?.takeIf { it in 1.0..100.0 }
+
+    fun verdict(): VerdictResult {
+        val base = Verdict.evaluate(numByRole("soh") ?: manualSohValue(), spreadMv(), dtcs.map { it.code }, dtcReadDone)
+        return VerdictMerge.merge(base, autoFindings.toList() + InspectionChecklist.evaluate(marks))
+    }
 
     /** Показатели для карточек и отчёта: поля батареи + разброс ячеек. */
     fun indicators(): List<Pair<String, String>> {
@@ -379,6 +394,9 @@ class DiagViewModel(private val app: Application) : AndroidViewModel(app) {
         }
         val s = spreadMv()
         if (s != null) list += "Разброс ячеек" to "%.0f мВ".format(Locale.US, s)
+        val ms = manualSohValue()
+        if (ms != null && numByRole("soh") == null) list += "SOH по данным автомобиля" to "%.0f%%".format(Locale.US, ms)
+        if (rangeKm.isNotBlank()) list += "Запас хода при 100%" to rangeKm.trim() + " км"
         return list
     }
 
@@ -458,9 +476,121 @@ class DiagViewModel(private val app: Application) : AndroidViewModel(app) {
 
     fun runInspection() = runExclusive {
         val p = profile ?: return@runExclusive
+        autoFindings.clear()
+        inspectionProgress = "Читаю VIN…"
+        runCatching { readVin() }
+        inspectionProgress = "Читаю коды ошибок…"
         readDtcInternal()
+        inspectionProgress = "Читаю данные батареи…"
         pollOnce(p.fields.filter { it.group == "battery" || it.group == "cells" })
+        inspectionProgress = "Проверяю бортсеть, готовность систем и самопроверки…"
+        runCatching { autoChecks() }
+        inspectionProgress = ""
         inspectionDone = true
+        lastReport = null
+    }
+
+    /** Автоматические проверки по стандартным данным OBD-II; то, что машина не отдаёт, пропускается. */
+    private suspend fun autoChecks() {
+        val e = elm ?: return
+        val res = mutableListOf<CheckResult>()
+        val v = vin
+        res += if (v != null) CheckResult(0, "VIN", "Прочитан из блока управления: $v. Сверьте с VIN на кузове и в документах.")
+        else CheckResult(3, "VIN", "Блок не отдал VIN по OBD: сверьте VIN на кузове с документами вручную.")
+        ioLock.withLock {
+            e.selectEcu("7DF", null)
+            val states = runCatching { e.query("0101") }.getOrNull()
+                ?.filterIsInstance<Reply.Data>().orEmpty()
+                .mapNotNull { r -> com.evdiag.obd.Readiness.decode(r.bytes) }
+            if (states.isNotEmpty()) {
+                res += if (states.any { it.milOn }) CheckResult(1, "Check Engine", "Лампа неисправности горит.")
+                else CheckResult(0, "Check Engine", "Лампа неисправности не горит.")
+                val st = states.maxByOrNull { it.items.size }
+                val notReady = st?.items.orEmpty().filter { !it.second }.map { it.first }
+                if (notReady.isNotEmpty()) {
+                    res += CheckResult(3, "Готовность систем", "Не завершены: " + notReady.joinToString(", ") + ". Так бывает после сброса ошибок или отключения аккумулятора.")
+                }
+            }
+            val volts = avgPid(e, 0x42, 3)
+            if (volts != null) {
+                res += when {
+                    volts >= 13.2 -> CheckResult(0, "Бортсеть 12 В", "%.1f В: зарядка 12-вольтовой цепи идёт.".format(Locale.US, volts))
+                    volts >= 12.4 -> CheckResult(0, "Аккумулятор 12 В", "%.1f В: заряд в норме.".format(Locale.US, volts))
+                    volts >= 12.0 -> CheckResult(1, "Аккумулятор 12 В", "%.1f В: слабоват, из-за него у электромобилей бывают сбои запуска.".format(Locale.US, volts))
+                    else -> CheckResult(2, "Аккумулятор 12 В", "%.1f В: разряжен, электромобиль может не включиться.".format(Locale.US, volts))
+                }
+            }
+            val km = readPidNum(e, 0x31)
+            if (km != null) {
+                res += if (km < 200) CheckResult(1, "Сброс ошибок", "Ошибки стирали недавно: ${km.toInt()} км назад. Это может скрывать неисправность.")
+                else CheckResult(0, "Сброс ошибок", "С последнего сброса ошибок проехали ${km.toInt()} км.")
+            }
+            val mil = readPidNum(e, 0x21)
+            if (mil != null && mil > 0) res += CheckResult(1, "Пробег с лампой", "С горящей лампой Check Engine проехали ${mil.toInt()} км.")
+            val tests = readMode06Tests(e)
+            if (tests.isNotEmpty()) {
+                val bad = Mode06.failedKnown(tests)
+                res += if (bad.isEmpty()) CheckResult(0, "Самопроверки ЭБУ", "Известные тесты пройдены (всего ${tests.size}).")
+                else CheckResult(1, "Самопроверки ЭБУ", "Не пройдено: " + bad.map { Mode06.midName(it.mid) }.distinct().joinToString(", "))
+            }
+        }
+        autoFindings.clear()
+        autoFindings.addAll(res)
+    }
+
+    fun setMark(id: String, m: Mark) {
+        if (m == Mark.NONE) marks.remove(id) else marks[id] = m
+    }
+
+    fun addPhotos(uris: List<Uri>) {
+        viewModelScope.launch {
+            val dir = File(app.filesDir, "photos")
+            dir.mkdirs()
+            for (u in uris) {
+                if (photos.size >= 8) {
+                    toast = "Не больше 8 фото"
+                    break
+                }
+                val f = withContext(Dispatchers.IO) {
+                    runCatching {
+                        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                        app.contentResolver.openInputStream(u)?.use { BitmapFactory.decodeStream(it, null, bounds) }
+                        var sample = 1
+                        while (bounds.outWidth / sample > 1600) sample *= 2
+                        val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+                        val bmp = app.contentResolver.openInputStream(u)?.use { BitmapFactory.decodeStream(it, null, opts) }
+                        val out = File(dir, "p-" + System.currentTimeMillis() + "-" + photos.size + ".jpg")
+                        if (bmp != null) {
+                            out.outputStream().use { bmp.compress(Bitmap.CompressFormat.JPEG, 78, it) }
+                            bmp.recycle()
+                            out
+                        } else null
+                    }.getOrNull()
+                }
+                if (f != null) photos.add(f) else toast = "Не удалось добавить фото"
+            }
+        }
+    }
+
+    fun removePhoto(f: File) {
+        photos.remove(f)
+        runCatching { f.delete() }
+    }
+
+    /** Сброс данных предыдущей проверки: клиент, пробег, осмотр, фото. */
+    fun newInspection() {
+        clientName = ""
+        mileage = ""
+        manualSoh = ""
+        rangeKm = ""
+        notes = ""
+        marks.clear()
+        autoFindings.clear()
+        photos.toList().forEach { runCatching { it.delete() } }
+        photos.clear()
+        dtcs.clear()
+        dtcReadDone = false
+        inspectionDone = false
         lastReport = null
     }
 
@@ -470,7 +600,7 @@ class DiagViewModel(private val app: Application) : AndroidViewModel(app) {
         val now = System.currentTimeMillis()
         val id = (if (isDemo) "DEMO-" else "EV-") + SimpleDateFormat("yyyyMMdd-HHmm", Locale.US).format(Date(now)) + "-" +
             UUID.randomUUID().toString().take(4).uppercase()
-        val soh = numByRole("soh")
+        val soh = numByRole("soh") ?: manualSohValue()
         val spread = spreadMv()
         val dtcLines = dtcs.map { "${it.code} — ${it.description} (${it.source})" }
         val data = ReportData(
@@ -491,6 +621,10 @@ class DiagViewModel(private val app: Application) : AndroidViewModel(app) {
             cells = cellsList(),
             dtcLines = dtcLines,
             demo = isDemo,
+            autoFindings = autoFindings.toList(),
+            checklist = InspectionChecklist.items.map { Triple(it.section, it.title, marks[it.id] ?: Mark.NONE) },
+            notes = notes.trim(),
+            photoPaths = photos.filter { it.exists() }.map { it.absolutePath },
         )
         return try {
             val file = ReportGenerator.create(app, data)
@@ -1081,33 +1215,37 @@ class DiagViewModel(private val app: Application) : AndroidViewModel(app) {
         checkProgress = ""
     }
 
+    /** Читает результаты самопроверок ЭБУ (режим 06). Вызывать, уже владея ioLock. */
+    private suspend fun readMode06Tests(e: Elm327, showProgress: Boolean = false): List<Mode06.Test> {
+        val tests = mutableListOf<Mode06.Test>()
+        e.selectEcu("7DF", null)
+        var base = 0
+        val mids = sortedSetOf<Int>()
+        while (base <= 0xA0) {
+            val rs = runCatching { e.query("06" + "%02X".format(base), retries = 0) }.getOrNull()
+                ?.filterIsInstance<Reply.Data>().orEmpty()
+            val r = rs.firstOrNull { it.bytes.size >= 6 && it.bytes[0] == 0x46 } ?: break
+            var mask = 0L
+            for (k in 0 until 4) mask = (mask shl 8) or r.bytes[2 + k].toLong()
+            for (b in 0 until 32) if ((mask shr (31 - b)) and 1L == 1L) mids += base + b + 1
+            if ((mask and 1L) == 0L) break
+            base += 0x20
+        }
+        val todo = mids.filter { it % 0x20 != 0 }
+        for ((k, mid) in todo.withIndex()) {
+            if (showProgress) checkProgress = "Самопроверки: ${k + 1} из ${todo.size}"
+            val rs = runCatching { e.query("06" + "%02X".format(mid), retries = 0) }.getOrNull()
+                ?.filterIsInstance<Reply.Data>().orEmpty()
+            for (r in rs) if (r.bytes.isNotEmpty() && r.bytes[0] == 0x46) tests += Mode06.parse(r.bytes)
+        }
+        return tests
+    }
+
     fun runMode06() = runExclusive {
         val e = elm ?: return@runExclusive
         checkResults.clear()
         checkProgress = "Читаю самопроверки ЭБУ…"
-        val tests = mutableListOf<Mode06.Test>()
-        ioLock.withLock {
-            e.selectEcu("7DF", null)
-            var base = 0
-            val mids = sortedSetOf<Int>()
-            while (base <= 0xA0) {
-                val rs = runCatching { e.query("06" + "%02X".format(base), retries = 0) }.getOrNull()
-                    ?.filterIsInstance<Reply.Data>().orEmpty()
-                val r = rs.firstOrNull { it.bytes.size >= 6 && it.bytes[0] == 0x46 } ?: break
-                var mask = 0L
-                for (k in 0 until 4) mask = (mask shl 8) or r.bytes[2 + k].toLong()
-                for (b in 0 until 32) if ((mask shr (31 - b)) and 1L == 1L) mids += base + b + 1
-                if ((mask and 1L) == 0L) break
-                base += 0x20
-            }
-            val todo = mids.filter { it % 0x20 != 0 }
-            for ((k, mid) in todo.withIndex()) {
-                checkProgress = "Самопроверки: ${k + 1} из ${todo.size}"
-                val rs = runCatching { e.query("06" + "%02X".format(mid), retries = 0) }.getOrNull()
-                    ?.filterIsInstance<Reply.Data>().orEmpty()
-                for (r in rs) if (r.bytes.isNotEmpty() && r.bytes[0] == 0x46) tests += Mode06.parse(r.bytes)
-            }
-        }
+        val tests = ioLock.withLock { readMode06Tests(e, true) }
         checkResults.addAll(Mode06.summarize(tests))
         checkProgress = ""
     }

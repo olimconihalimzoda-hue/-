@@ -138,6 +138,11 @@ object Mode06 {
         else -> "Тест %02X".format(mid)
     }
 
+    fun isKnown(mid: Int): Boolean = !midName(mid).startsWith("Тест ")
+
+    /** Только известные тесты (катализатор, лямбда, пропуски зажигания…): их провал считается проблемой. */
+    fun failedKnown(tests: List<Test>): List<Test> = tests.filter { isKnown(it.mid) && !it.pass }
+
     /** Ответ 46: группы по 9 байт — MID, TID, единицы, значение(2), минимум(2), максимум(2). */
     fun parse(bytes: IntArray): List<Test> {
         val out = mutableListOf<Test>()
@@ -161,11 +166,16 @@ object Mode06 {
         val byMid = tests.groupBy { it.mid }
         for ((mid, list) in byMid.toSortedMap()) {
             val bad = list.filter { !it.pass }
-            out += if (bad.isEmpty()) CheckResult(0, midName(mid), "в норме (${list.size} тест.)")
-            else CheckResult(2, midName(mid), "не пройдено ${bad.size} из ${list.size}")
+            out += when {
+                bad.isEmpty() -> CheckResult(0, midName(mid), "в норме (${list.size} тест.)")
+                !isKnown(mid) -> CheckResult(3, midName(mid), "тест производителя: не пройдено ${bad.size} из ${list.size}, без документации марки не оценить")
+                else -> CheckResult(2, midName(mid), "не пройдено ${bad.size} из ${list.size}")
+            }
         }
-        out += if (fails.isEmpty()) CheckResult(3, "Итог", "Все самопроверки ЭБУ пройдены.")
-        else CheckResult(3, "Итог", "Не пройдено тестов: ${fails.size}. Покажите список мастеру.")
+        val knownFails = failedKnown(tests)
+        out += if (knownFails.isEmpty() && fails.isEmpty()) CheckResult(3, "Итог", "Все самопроверки ЭБУ пройдены.")
+        else if (knownFails.isEmpty()) CheckResult(3, "Итог", "Известные тесты пройдены. Тесты производителя без документации не оцениваются.")
+        else CheckResult(3, "Итог", "Не пройдено тестов: ${knownFails.size}. Покажите список мастеру.")
         return out
     }
 }
