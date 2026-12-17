@@ -13,6 +13,7 @@ import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.evdiag.data.AppSettings
+import com.evdiag.data.AppUpdater
 import com.evdiag.data.HistoryStore
 import com.evdiag.data.InspectionRecord
 import com.evdiag.domain.AlternatorCheck
@@ -78,6 +79,10 @@ class DiagViewModel(private val app: Application) : AndroidViewModel(app) {
     var profile by mutableStateOf(profiles.firstOrNull { it.id == "obd2_standard" } ?: profiles.firstOrNull())
         private set
     var updating by mutableStateOf(false)
+    var appUpdateStatus by mutableStateOf("")
+    var appUpdateBusy by mutableStateOf(false)
+    var appUpdateReady by mutableStateOf(false)
+    private var appUpdateFile: File? = null
         private set
 
     // ---------- Состояние подключения ----------
@@ -123,6 +128,7 @@ class DiagViewModel(private val app: Application) : AndroidViewModel(app) {
     // ---------- Запись сессии ----------
     var sessionActive by mutableStateOf(false)
     var sessionInfo by mutableStateOf<SessionInfo?>(null)
+    var iceMode by mutableStateOf(false)
     val autoFindings = mutableStateListOf<CheckResult>()
     var inspectionProgress by mutableStateOf("")
     val marks = mutableStateMapOf<String, Mark>()
@@ -164,6 +170,7 @@ class DiagViewModel(private val app: Application) : AndroidViewModel(app) {
         stopLive()
         stopSession()
         profile = p
+        iceMode = p.id == "obd2_standard"
         clearData()
     }
 
@@ -183,6 +190,46 @@ class DiagViewModel(private val app: Application) : AndroidViewModel(app) {
         val id = profile?.id
         profiles = ProfileRepository.loadAll(app)
         profile = profiles.firstOrNull { it.id == id } ?: profiles.firstOrNull()
+    }
+
+    fun checkAppUpdate() {
+        if (appUpdateBusy) return
+        appUpdateBusy = true
+        appUpdateReady = false
+        appUpdateStatus = "Проверяю наличие новой версии…"
+        viewModelScope.launch {
+            try {
+                val info = AppUpdater.fetchLatest()
+                val cur = AppUpdater.currentVersionCode(app)
+                if (info.versionCode <= cur) {
+                    appUpdateStatus = "У вас последняя версия (${AppUpdater.currentVersionName(app)})."
+                } else {
+                    appUpdateStatus = "Доступна версия ${info.versionName}. Скачиваю…"
+                    val f = AppUpdater.download(app) { p ->
+                        appUpdateStatus = if (p >= 0f) "Скачиваю версию ${info.versionName}: ${(p * 100).toInt()}%"
+                        else "Скачиваю версию ${info.versionName}…"
+                    }
+                    appUpdateFile = f
+                    appUpdateReady = true
+                    appUpdateStatus = "Версия ${info.versionName} скачана. Нажмите «Установить»."
+                }
+            } catch (ex: CancellationException) {
+                throw ex
+            } catch (ex: Exception) {
+                appUpdateStatus = "Не удалось проверить обновление: ${ex.message}"
+            } finally {
+                appUpdateBusy = false
+            }
+        }
+    }
+
+    fun installAppUpdate() {
+        val f = appUpdateFile ?: return
+        val ok = runCatching { AppUpdater.install(app, f) }.getOrElse {
+            appUpdateStatus = "Не удалось открыть установку: ${it.message}"
+            return
+        }
+        if (!ok) appUpdateStatus = "Разрешите установку из этого приложения в настройках телефона и нажмите «Установить» ещё раз."
     }
 
     fun updateProfiles() {
@@ -381,12 +428,15 @@ class DiagViewModel(private val app: Application) : AndroidViewModel(app) {
     fun manualSohValue(): Double? = manualSoh.replace(',', '.').trim().toDoubleOrNull()?.takeIf { it in 1.0..100.0 }
 
     fun verdict(): VerdictResult {
-        val base = Verdict.evaluate(numByRole("soh") ?: manualSohValue(), spreadMv(), dtcs.map { it.code }, dtcReadDone)
-        return VerdictMerge.merge(base, autoFindings.toList() + InspectionChecklist.evaluate(marks))
+        val codes = dtcs.map { it.code }
+        val base = if (iceMode) Verdict.evaluateIce(codes, dtcReadDone)
+        else Verdict.evaluate(numByRole("soh") ?: manualSohValue(), spreadMv(), codes, dtcReadDone)
+        return VerdictMerge.merge(base, autoFindings.toList() + InspectionChecklist.evaluate(marks, iceMode))
     }
 
     /** Показатели для карточек и отчёта: поля батареи + разброс ячеек. */
     fun indicators(): List<Pair<String, String>> {
+        if (iceMode) return emptyList()
         val p = profile ?: return emptyList()
         val list = mutableListOf<Pair<String, String>>()
         for (f in p.fields) {
@@ -525,6 +575,13 @@ class DiagViewModel(private val app: Application) : AndroidViewModel(app) {
                 res += if (km < 200) CheckResult(1, "Сброс ошибок", "Ошибки стирали недавно: ${km.toInt()} км назад. Это может скрывать неисправность.")
                 else CheckResult(0, "Сброс ошибок", "С последнего сброса ошибок проехали ${km.toInt()} км.")
             }
+            if (iceMode) {
+                val lt = readPidNum(e, 0x07)
+                if (lt != null) {
+                    res += if (kotlin.math.abs(lt) > 10) CheckResult(1, "Топливные коррекции", "Долгосрочная коррекция %.1f%%: смесь сильно смещена, возможен подсос воздуха или проблема с топливом.".format(Locale.US, lt))
+                    else CheckResult(0, "Топливные коррекции", "Долгосрочная коррекция %.1f%%: в норме.".format(Locale.US, lt))
+                }
+            }
             val mil = readPidNum(e, 0x21)
             if (mil != null && mil > 0) res += CheckResult(1, "Пробег с лампой", "С горящей лампой Check Engine проехали ${mil.toInt()} км.")
             val tests = readMode06Tests(e)
@@ -600,7 +657,7 @@ class DiagViewModel(private val app: Application) : AndroidViewModel(app) {
         val now = System.currentTimeMillis()
         val id = (if (isDemo) "DEMO-" else "EV-") + SimpleDateFormat("yyyyMMdd-HHmm", Locale.US).format(Date(now)) + "-" +
             UUID.randomUUID().toString().take(4).uppercase()
-        val soh = numByRole("soh") ?: manualSohValue()
+        val soh = if (iceMode) null else numByRole("soh") ?: manualSohValue()
         val spread = spreadMv()
         val dtcLines = dtcs.map { "${it.code} — ${it.description} (${it.source})" }
         val data = ReportData(
@@ -622,9 +679,10 @@ class DiagViewModel(private val app: Application) : AndroidViewModel(app) {
             dtcLines = dtcLines,
             demo = isDemo,
             autoFindings = autoFindings.toList(),
-            checklist = InspectionChecklist.items.map { Triple(it.section, it.title, marks[it.id] ?: Mark.NONE) },
+            checklist = InspectionChecklist.itemsFor(iceMode).map { Triple(it.section, it.title, marks[it.id] ?: Mark.NONE) },
             notes = notes.trim(),
             photoPaths = photos.filter { it.exists() }.map { it.absolutePath },
+            ice = iceMode,
         )
         return try {
             val file = ReportGenerator.create(app, data)

@@ -54,4 +54,21 @@ class InspectionTests {
         val bad = listOf(Mode06.Test(0x21, 1, 500, 0, 100))
         assertEquals(1, Mode06.failedKnown(bad).size)
     }
+
+    @Test
+    fun iceVerdict() {
+        assertEquals(Level.GREEN, com.evdiag.domain.Verdict.evaluateIce(emptyList(), true).level)
+        assertEquals(Level.YELLOW, com.evdiag.domain.Verdict.evaluateIce(listOf("P0626"), true).level)
+        assertEquals(Level.GRAY, com.evdiag.domain.Verdict.evaluateIce(emptyList(), false).level)
+    }
+
+    @Test
+    fun iceChecklistHasNoHighVoltage() {
+        val ice = InspectionChecklist.itemsFor(true)
+        assertTrue(ice.none { it.id.startsWith("hv_") })
+        assertTrue(ice.any { it.id == "eng_oil" })
+        val ev = InspectionChecklist.itemsFor(false)
+        assertTrue(ev.any { it.id == "hv_dc_works" })
+        assertTrue(ev.none { it.id == "eng_oil" })
+    }
 }

@@ -52,7 +52,7 @@ fun MoreScreen(vm: DiagViewModel) {
         "console" -> SubPage("Консоль", { sub = null }) { ConsoleScreen(vm) }
         "brand" -> SubPage("Мой бренд", { sub = null }) { BrandScreen(vm) }
         "profiles" -> SubPage("Профили автомобилей", { sub = null }) { ProfilesScreen(vm) }
-        "about" -> SubPage("О приложении", { sub = null }) { AboutScreen() }
+        "about" -> SubPage("О приложении", { sub = null }) { AboutScreen(vm) }
         else -> MoreMenu(vm) { sub = it }
     }
 }
@@ -179,14 +179,29 @@ private fun ProfilesScreen(vm: DiagViewModel) {
 }
 
 @Composable
-private fun AboutScreen() {
+private fun AboutScreen(vm: DiagViewModel) {
+    val ctx = LocalContext.current
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         AppCard {
-            SectionTitle("EV Diag 0.2")
-            InfoText("Диагностика электромобилей через адаптер ELM327 (Bluetooth или Wi-Fi).")
+            SectionTitle("EV Diag " + runCatching { com.evdiag.data.AppUpdater.currentVersionName(ctx) }.getOrDefault(""))
+            InfoText("Диагностика электромобилей и обычных машин через адаптер ELM327 (Bluetooth или Wi-Fi).")
+        }
+        AppCard {
+            SectionTitle("Обновление приложения")
+            InfoText("Новая версия скачивается из интернета; ваши данные (история, бренд, логотип) сохраняются.")
+            if (vm.appUpdateStatus.isNotEmpty()) Text(vm.appUpdateStatus)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                ActionButton(
+                    if (vm.appUpdateBusy) "Проверяю…" else "Проверить обновление", Icons.Rounded.CloudDownload,
+                    onClick = { vm.checkAppUpdate() }, enabled = !vm.appUpdateBusy,
+                )
+                if (vm.appUpdateReady) {
+                    ActionButton("Установить", Icons.Rounded.Share, onClick = { vm.installAppUpdate() }, filled = false)
+                }
+            }
         }
         AppCard {
             SectionTitle("Важно")
@@ -197,7 +212,7 @@ private fun AboutScreen() {
         }
         AppCard {
             SectionTitle("Конфиденциальность")
-            Text("Приложение не отправляет данные на сервер. Отчёты, логи и история хранятся на телефоне. Интернет используется только для загрузки профилей по адресу, который вы указали.")
+            Text("Приложение не отправляет данные на сервер. Отчёты, логи и история хранятся на телефоне. Интернет используется только для загрузки профилей и обновлений приложения.")
         }
     }
 }

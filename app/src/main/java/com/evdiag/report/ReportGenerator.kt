@@ -45,6 +45,7 @@ class ReportData(
     val checklist: List<Triple<String, String, Mark>> = emptyList(),
     val notes: String = "",
     val photoPaths: List<String> = emptyList(),
+    val ice: Boolean = false,
 )
 
 object ReportGenerator {
@@ -193,7 +194,7 @@ object ReportGenerator {
         val qrFull = qrText + "|" + sha8(qrText + "evdiag")
         val qrSize = 74f
         drawQr(c0, qrFull, W - M - qrSize, y, qrSize)
-        page!!.canvas.drawT("Проверка электромобиля", M, y + 20f, title)
+        page!!.canvas.drawT(if (d.ice) "Проверка автомобиля" else "Проверка электромобиля", M, y + 20f, title)
         page!!.canvas.drawT("Отчёт № ${d.reportId} от $dateStr", M, y + 40f, paint(11f, gray))
         page!!.canvas.drawT("QR содержит данные отчёта и контрольную сумму.", M, y + 58f, small)
         y += qrSize + 18f

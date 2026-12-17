@@ -16,6 +16,15 @@ data class VerdictResult(val level: Level, val title: String, val reasons: List<
 object Verdict {
     private fun f(v: Double, digits: Int = 0): String = String.format(Locale.US, "%.${digits}f", v)
 
+    /** Итог для обычной (бензиновой, дизельной) машины: по кодам ошибок; батареи здесь нет. */
+    fun evaluateIce(dtcCodes: List<String>, dtcRead: Boolean): VerdictResult {
+        val codes = dtcCodes.map { it.substringBefore('-') }.distinct()
+        val note = "Оценка по кодам ошибок и данным двигателя; механическое состояние проверяется осмотром."
+        if (!dtcRead) return VerdictResult(Level.GRAY, "Недостаточно данных", listOf("Коды ошибок не читались.", note))
+        if (codes.isEmpty()) return VerdictResult(Level.GREEN, "Ошибок не обнаружено", listOf("Ошибок двигателя не найдено.", note))
+        return VerdictResult(Level.YELLOW, "Требует внимания", listOf("Есть коды ошибок: ${codes.joinToString(", ")}.", note))
+    }
+
     fun evaluate(soh: Double?, spreadMv: Double?, dtcCodes: List<String>, dtcRead: Boolean): VerdictResult {
         // 0 = хорошо, 1 = внимание, 2 = плохо
         var sev = 0

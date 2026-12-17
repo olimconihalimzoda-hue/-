@@ -118,12 +118,26 @@ fun InspectionScreen(vm: DiagViewModel) {
     val photoPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetMultipleContents()) { uris ->
         if (uris.isNotEmpty()) vm.addPhotos(uris)
     }
-    val started = vm.inspectionDone || vm.marks.isNotEmpty() || vm.manualSoh.isNotBlank()
+    val started = vm.inspectionDone || vm.marks.isNotEmpty() || (!vm.iceMode && vm.manualSoh.isNotBlank())
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-        HeaderBanner("Проверка электромобиля", "Автопроверка, осмотр, фото и PDF-отчёт для клиента")
+        HeaderBanner(
+            if (vm.iceMode) "Проверка автомобиля" else "Проверка электромобиля",
+            "Автопроверка, осмотр, фото и PDF-отчёт для клиента",
+        )
+        AppCard {
+            SectionTitle("Тип автомобиля")
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                MarkChip("Электромобиль", !vm.iceMode, levelColor(Level.GREEN)) { vm.iceMode = false }
+                MarkChip("Обычная машина", vm.iceMode, levelColor(Level.GREEN)) { vm.iceMode = true }
+            }
+            InfoText(
+                if (vm.iceMode) "Бензин, дизель, гибрид: итог по кодам ошибок, данным двигателя, осмотру. Выберите профиль «Любой автомобиль» на вкладке «Связь»."
+                else "Электромобиль: добавляются данные батареи (SOH, ячейки), высоковольтная система и зарядка.",
+            )
+        }
 
         AppCard {
             SectionTitle("Данные проверки")
@@ -160,7 +174,7 @@ fun InspectionScreen(vm: DiagViewModel) {
             )
         }
 
-        AppCard {
+        if (!vm.iceMode) AppCard {
             SectionTitle("Батарея по данным автомобиля")
             InfoText(
                 "Если приложение ещё не умеет читать батарею этой модели, посмотрите состояние батареи (SOH, «здоровье») " +
@@ -198,7 +212,7 @@ fun InspectionScreen(vm: DiagViewModel) {
                     }
                 }
             }
-            AppCard {
+            if (!vm.iceMode) AppCard {
                 Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
                     BatteryGauge(vm.numByRole("soc"))
                 }
@@ -234,11 +248,11 @@ fun InspectionScreen(vm: DiagViewModel) {
             InfoText(
                 "То, что нельзя прочитать через адаптер. Нажмите на отметку у каждого пункта: " +
                     "«Замечание» и «Проблема» попадают в итог и в PDF. Проверено: " +
-                    "${InspectionChecklist.checkedCount(vm.marks)} из ${InspectionChecklist.items.size}.",
+                    "${InspectionChecklist.checkedCount(vm.marks, vm.iceMode)} из ${InspectionChecklist.itemsFor(vm.iceMode).size}.",
             )
-            for (sec in InspectionChecklist.sections) {
+            for (sec in InspectionChecklist.sectionsFor(vm.iceMode)) {
                 Text(sec, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.primary)
-                for (it in InspectionChecklist.items.filter { x -> x.section == sec }) {
+                for (it in InspectionChecklist.itemsFor(vm.iceMode).filter { x -> x.section == sec }) {
                     ChecklistRow(vm, it.id, it.title)
                 }
             }
@@ -288,7 +302,7 @@ fun InspectionScreen(vm: DiagViewModel) {
             }
         }
 
-        AppCard {
+        if (!vm.iceMode) AppCard {
             SectionTitle("Сбор данных для профиля")
             InfoText(
                 "Опрашивает автомобиль только на чтение и сохраняет лог. Отправьте файл разработчику: " +

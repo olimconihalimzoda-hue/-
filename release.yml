@@ -1,0 +1,57 @@
+name: Release APK
+
+# Собирает APK и кладёт его в раздел Releases (тег latest), чтобы приложение могло обновляться само.
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'app/**'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: Build debug APK
+        run: |
+          if [ -f gradlew ]; then
+            chmod +x gradlew
+            ./gradlew assembleDebug --no-daemon
+          else
+            gradle assembleDebug --no-daemon
+          fi
+
+      - name: Prepare release files
+        run: |
+          mkdir -p out
+          APK=$(find . -path '*build/outputs/apk/debug/*.apk' | head -1)
+          echo "APK: $APK"
+          cp "$APK" out/evdiag.apk
+          CODE=$(grep -oP 'versionCode = \K[0-9]+' app/build.gradle.kts | head -1)
+          NAME=$(grep -oP 'versionName = "\K[^"]+' app/build.gradle.kts | head -1)
+          echo "{\"versionCode\": $CODE, \"versionName\": \"$NAME\", \"notes\": \"\"}" > out/version.json
+          cat out/version.json
+
+      - name: Publish release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: latest
+          name: EV Diag (последняя версия)
+          make_latest: true
+          files: |
+            out/evdiag.apk
+            out/version.json
