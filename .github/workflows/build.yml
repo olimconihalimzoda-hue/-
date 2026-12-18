@@ -4,6 +4,9 @@ on:
   workflow_dispatch:
   push:
 
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -31,3 +34,21 @@ jobs:
           name: test-report
           path: app/build/reports/tests/
           if-no-files-found: ignore
+      - name: Prepare release files
+        run: |
+          mkdir -p out
+          cp app/build/outputs/apk/debug/app-debug.apk out/evdiag.apk
+          CODE=$(grep -oP 'versionCode = \K[0-9]+' app/build.gradle.kts | head -1)
+          NAME=$(grep -oP 'versionName = "\K[^"]+' app/build.gradle.kts | head -1)
+          echo "{\"versionCode\": $CODE, \"versionName\": \"$NAME\", \"notes\": \"\"}" > out/version.json
+          cat out/version.json
+      - name: Publish release
+        if: github.ref == 'refs/heads/main'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: latest
+          name: EV Diag (последняя версия)
+          make_latest: true
+          files: |
+            out/evdiag.apk
+            out/version.json
