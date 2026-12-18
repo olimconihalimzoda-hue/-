@@ -13,6 +13,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
@@ -129,6 +130,20 @@ private fun ScanTab(vm: DiagViewModel) {
                 SectionTitle("Стоп-кадр ошибки")
                 for (r in vm.freezeRows) ScanLine(r)
             }
+        }
+        ActionButton(
+            "Отчёт для мастера (PDF)", Icons.Rounded.Description,
+            onClick = { vm.createMasterReport() },
+            enabled = vm.profile != null,
+        )
+        InfoText("Коды ошибок с подсказками, стоп-кадр, состояние систем и все параметры: то, что нужно мастеру. Сначала сделайте «Полное сканирование».")
+        val mr = vm.lastMasterReport
+        if (mr != null) {
+            ActionButton(
+                "Поделиться отчётом", Icons.Rounded.Share,
+                onClick = { FileShare.file(ctx, mr, "application/pdf", "Отчёт для мастера") },
+                filled = false,
+            )
         }
         if (vm.scanRows.isNotEmpty()) {
             AppCard {
@@ -280,7 +295,7 @@ private fun SessionTab(vm: DiagViewModel) {
 @Composable
 private fun ChecksTab(vm: DiagViewModel) {
     var mode by remember { mutableIntStateOf(0) }
-    val names = listOf("Генератор", "Коррекции", "Прогрев", "Самопроверки ЭБУ")
+    val names = listOf("Генератор", "Коррекции", "Прогрев", "Самопроверки ЭБУ", "Блоки")
     val ok = vm.connected && !vm.busy
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
@@ -318,6 +333,15 @@ private fun ChecksTab(vm: DiagViewModel) {
                         ActionButton("Начать", Icons.Rounded.PlayArrow, onClick = { vm.runWarmup() }, enabled = ok)
                         ActionButton("Остановить", Icons.Rounded.Stop, onClick = { vm.stopWarmup() }, enabled = vm.connected, filled = false)
                     }
+                }
+                4 -> {
+                    SectionTitle("Поиск блоков управления")
+                    InfoText("Экспериментально. Приложение опрашивает адреса блоков (ABS, подушки, кузов и др.) безопасным запросом и пробует прочитать их ошибки. Только чтение. Может занять 2–3 минуты, результат зависит от марки и года машины.")
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        ActionButton("Искать блоки", Icons.Rounded.Search, onClick = { vm.runModuleScan() }, enabled = ok)
+                        ActionButton("Остановить", Icons.Rounded.Stop, onClick = { vm.stopModuleScan() }, enabled = vm.connected, filled = false)
+                    }
+                    for (l in vm.moduleLines) Text(l, style = MaterialTheme.typography.bodyMedium)
                 }
                 else -> {
                     SectionTitle("Самопроверки ЭБУ (режим 06)")

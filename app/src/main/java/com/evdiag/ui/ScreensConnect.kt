@@ -192,6 +192,12 @@ fun ConnectScreen(vm: DiagViewModel) {
                 onClick = { vm.runAdapterCheck() },
                 enabled = vm.connected && !vm.busy, filled = false,
             )
+            if (vm.connected && vm.protocolText.isNotBlank()) {
+                InfoText("Протокол связи: " + vm.protocolText)
+                if (!vm.protocolText.contains("CAN", ignoreCase = true)) {
+                    InfoText("Это старый (не CAN) протокол: дешёвые адаптеры на нём иногда работают нестабильно.")
+                }
+            }
             for (ln in vm.adapterReport) {
                 Text(ln, style = MaterialTheme.typography.bodySmall)
             }

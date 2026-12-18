@@ -46,6 +46,13 @@ class ReportData(
     val notes: String = "",
     val photoPaths: List<String> = emptyList(),
     val ice: Boolean = false,
+    val master: Boolean = false,
+    val protocolInfo: String = "",
+    val masterDtc: List<Pair<String, String>> = emptyList(),
+    val freezeLines: List<Pair<String, String>> = emptyList(),
+    val systemLines: List<String> = emptyList(),
+    val paramRows: List<Triple<String, String, String>> = emptyList(),
+    val moduleLines: List<String> = emptyList(),
 )
 
 object ReportGenerator {
@@ -194,7 +201,7 @@ object ReportGenerator {
         val qrFull = qrText + "|" + sha8(qrText + "evdiag")
         val qrSize = 74f
         drawQr(c0, qrFull, W - M - qrSize, y, qrSize)
-        page!!.canvas.drawT(if (d.ice) "Проверка автомобиля" else "Проверка электромобиля", M, y + 20f, title)
+        page!!.canvas.drawT(if (d.master) "Отчёт для мастера" else if (d.ice) "Проверка автомобиля" else "Проверка электромобиля", M, y + 20f, title)
         page!!.canvas.drawT("Отчёт № ${d.reportId} от $dateStr", M, y + 40f, paint(11f, gray))
         page!!.canvas.drawT("QR содержит данные отчёта и контрольную сумму.", M, y + 58f, small)
         y += qrSize + 18f
@@ -211,6 +218,7 @@ object ReportGenerator {
         row("VIN", d.vin ?: "не определён")
         row("Пробег", if (d.mileage.isBlank()) "" else d.mileage + " км")
         row("Клиент", d.client)
+        row("Протокол связи", d.protocolInfo)
         if (d.demo) {
             y += 6f
             ensure(34f)
@@ -227,6 +235,7 @@ object ReportGenerator {
             text("Внимание: профиль автомобиля не проверен на реальной машине, расширенные данные могут быть неточными.", paint(10f, Color.rgb(176, 122, 0)))
         }
 
+        if (!d.master) {
         // ---- итог (светофор) ----
         y += 10f
         val lc = levelColor(d.verdict.level)
@@ -258,6 +267,7 @@ object ReportGenerator {
             }
         }
         y += boxH + 8f
+        }
 
         // ---- показатели ----
         if (d.indicators.isNotEmpty()) {
@@ -313,7 +323,33 @@ object ReportGenerator {
         // ---- ошибки ----
         section("Коды неисправностей")
         if (d.dtcLines.isEmpty()) text("Ошибок не обнаружено или чтение не выполнялось.", body)
-        else d.dtcLines.forEach { text("• $it", body) }
+        else if (d.master && d.masterDtc.isNotEmpty()) {
+            for ((head, hint) in d.masterDtc) {
+                text("• $head", paint(11f, dark, true))
+                if (hint.isNotBlank()) text("   Что проверить: $hint", body)
+                y += 3f
+            }
+        } else d.dtcLines.forEach { text("• $it", body) }
+
+        if (d.master) {
+            if (d.moduleLines.isNotEmpty()) {
+                section("Блоки управления (экспериментально)")
+                d.moduleLines.forEach { text("• $it", body) }
+            }
+            if (d.freezeLines.isNotEmpty()) {
+                section("Стоп-кадр: данные на момент появления ошибки")
+                for ((k, v) in d.freezeLines) {
+                    ensure(15f)
+                    page!!.canvas.drawT(k, M, y + 11f, body)
+                    page!!.canvas.drawT(v, M + 300f, y + 11f, paint(11f, dark, true))
+                    y += 15f
+                }
+            }
+            if (d.systemLines.isNotEmpty()) {
+                section("Состояние систем")
+                d.systemLines.forEach { text("• $it", body) }
+            }
+        }
 
         // ---- автоматические проверки ----
         if (d.autoFindings.isNotEmpty()) {
@@ -401,6 +437,25 @@ object ReportGenerator {
                 }
             }
             if (col != 0) y += rowH + 8f
+        }
+
+        if (d.master && d.paramRows.isNotEmpty()) {
+            section("Параметры при диагностике (${d.paramRows.size})")
+            for ((k, v, ecu) in d.paramRows) {
+                ensure(15f)
+                page!!.canvas.drawT(k, M, y + 11f, body)
+                page!!.canvas.drawT(v, M + 300f, y + 11f, paint(11f, dark, true))
+                page!!.canvas.drawT(ecu, W - M - 70f, y + 11f, small)
+                y += 15f
+            }
+        }
+        if (d.master && d.notes.isBlank()) {
+            section("Заметки мастера")
+            repeat(6) {
+                ensure(24f)
+                page!!.canvas.drawLine(M, y + 18f, W - M, y + 18f, Paint().apply { color = Color.rgb(200, 210, 214); strokeWidth = 0.8f })
+                y += 24f
+            }
         }
 
         endPage()

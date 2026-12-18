@@ -50,6 +50,7 @@ fun MoreScreen(vm: DiagViewModel) {
     BackHandler(enabled = sub != null) { sub = null }
     when (sub) {
         "console" -> SubPage("Консоль", { sub = null }) { ConsoleScreen(vm) }
+        "buyer" -> SubPage("Покупателю", { sub = null }) { BuyerScreen(vm) }
         "brand" -> SubPage("Мой бренд", { sub = null }) { BrandScreen(vm) }
         "profiles" -> SubPage("Профили автомобилей", { sub = null }) { ProfilesScreen(vm) }
         "about" -> SubPage("О приложении", { sub = null }) { AboutScreen(vm) }
@@ -88,6 +89,7 @@ private fun MoreMenu(vm: DiagViewModel, open: (String) -> Unit) {
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         HeaderBanner("Ещё", "Бренд мастера, профили автомобилей и инструменты")
+        MenuRow(Icons.Rounded.DirectionsCar, "Покупателю", "Как проверить машину перед покупкой, понятный итог и вопросы продавцу") { open("buyer") }
         MenuRow(Icons.Rounded.Edit, "Мой бренд", "Имя, компания, телефон и логотип для отчётов") { open("brand") }
         MenuRow(Icons.Rounded.DirectionsCar, "Профили автомобилей", "Обновление из интернета и импорт из файла") { open("profiles") }
         MenuRow(Icons.Rounded.Code, "Консоль", "Команды чтения и журнал обмена с адаптером") { open("console") }

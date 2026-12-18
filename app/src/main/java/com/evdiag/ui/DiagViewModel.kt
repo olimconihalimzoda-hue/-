@@ -129,6 +129,10 @@ class DiagViewModel(private val app: Application) : AndroidViewModel(app) {
     var sessionActive by mutableStateOf(false)
     var sessionInfo by mutableStateOf<SessionInfo?>(null)
     var iceMode by mutableStateOf(false)
+    var protocolText by mutableStateOf("")
+    val moduleLines = mutableStateListOf<String>()
+    private var moduleStop = false
+    var lastMasterReport by mutableStateOf<File?>(null)
     val autoFindings = mutableStateListOf<CheckResult>()
     var inspectionProgress by mutableStateOf("")
     val marks = mutableStateMapOf<String, Mark>()
@@ -281,6 +285,7 @@ class DiagViewModel(private val app: Application) : AndroidViewModel(app) {
                 connected = true
                 status = "Подключено"
                 readVin()
+                refreshProtocol()
             } catch (ex: Exception) {
                 connected = false
                 status = "Ошибка: ${ex.message}"
@@ -299,6 +304,13 @@ class DiagViewModel(private val app: Application) : AndroidViewModel(app) {
         elm = null
         connected = false
         status = "Не подключено"
+    }
+
+    private suspend fun refreshProtocol() {
+        val e = elm ?: return
+        ioLock.withLock {
+            protocolText = runCatching { e.raw("ATDP", 2000) }.getOrDefault("").replace("\n", " ").trim()
+        }
     }
 
     private suspend fun readVin() {
@@ -1166,6 +1178,124 @@ class DiagViewModel(private val app: Application) : AndroidViewModel(app) {
     }
 
     // ---------- Служебное ----------
+
+    // ---------- Отчёт для мастера ----------
+
+    fun createMasterReport(): File? {
+        val p = profile ?: return null
+        val now = System.currentTimeMillis()
+        val id = (if (isDemo) "DEMO-" else "MS-") + SimpleDateFormat("yyyyMMdd-HHmm", Locale.US).format(Date(now)) + "-" +
+            UUID.randomUUID().toString().take(4).uppercase()
+        val masterDtc = dtcs.map { d ->
+            val head = d.code + " — " + d.description + " (" + d.source + (if (d.status != null) ", " + d.status else "") + ")"
+            head to (com.evdiag.obd.Dtc.hint(d.code) ?: "")
+        }
+        val data = ReportData(
+            reportId = id,
+            ts = now,
+            inspector = inspectorName,
+            company = company,
+            phone = phone,
+            logoPath = logoFile?.absolutePath,
+            vehicle = p.name,
+            profileVerified = true,
+            vin = vin,
+            mileage = mileage,
+            client = clientName,
+            verdict = verdict(),
+            soh = null,
+            indicators = emptyList(),
+            cells = emptyList(),
+            dtcLines = dtcs.map { "${it.code} — ${it.description} (${it.source})" },
+            demo = isDemo,
+            autoFindings = autoFindings.toList(),
+            notes = notes.trim(),
+            photoPaths = photos.filter { it.exists() }.map { it.absolutePath },
+            ice = true,
+            master = true,
+            protocolInfo = protocolText,
+            masterDtc = masterDtc,
+            freezeLines = freezeRows.map { it.name to (it.value) },
+            systemLines = scanInfo.toList(),
+            paramRows = scanRows.map { Triple(it.name, it.value, it.ecu) },
+            moduleLines = moduleLines.toList(),
+        )
+        return try {
+            val file = ReportGenerator.create(app, data)
+            lastMasterReport = file
+            toast = "Отчёт для мастера создан"
+            file
+        } catch (ex: Exception) {
+            toast = "Не удалось создать отчёт: ${ex.message}"
+            null
+        }
+    }
+
+    // ---------- Поиск блоков управления (экспериментально) ----------
+
+    fun stopModuleScan() {
+        moduleStop = true
+    }
+
+    /**
+     * Опрашивает адреса диагностических блоков CAN 11 бит (0x700–0x7DF) безопасным запросом TesterPresent (3E 00).
+     * Блоки, которые ответили, пробуем прочитать по UDS (19 02 FF). Только чтение.
+     */
+    fun runModuleScan() = runExclusive {
+        val e = elm ?: return@runExclusive
+        moduleStop = false
+        moduleLines.clear()
+        val found = mutableListOf<Int>()
+        ioLock.withLock {
+            runCatching { e.raw("ATST19", 1500); e.raw("ATAT0", 1500) }
+            var n = 0
+            for (id in 0x700..0x7DF) {
+                if (moduleStop) break
+                n++
+                checkProgress = "Поиск блоков: %03X (%d из %d)".format(id, n, 0x7DF - 0x700 + 1)
+                val tx = "%03X".format(id)
+                val rx = "%03X".format(id + 8)
+                val ans = runCatching {
+                    e.selectEcu(tx, rx)
+                    e.query("3E00", 700, 0)
+                }.getOrNull().orEmpty()
+                if (ans.any { it is Reply.Data || it is Reply.Negative }) found += id
+            }
+            for (id in found) {
+                val tx = "%03X".format(id)
+                val rx = "%03X".format(id + 8)
+                val name = when (id) {
+                    0x7E0 -> " (двигатель)"
+                    0x7E1 -> " (коробка)"
+                    else -> ""
+                }
+                var line = "Блок $tx$name: отвечает (ответ с $rx)."
+                val dtcAns = runCatching {
+                    e.selectEcu(tx, rx)
+                    e.query("1902FF", 1500, 0)
+                }.getOrNull().orEmpty()
+                val data = dtcAns.filterIsInstance<Reply.Data>().firstOrNull()
+                val neg = dtcAns.filterIsInstance<Reply.Negative>().firstOrNull()
+                line += when {
+                    data != null && data.bytes.isNotEmpty() && data.bytes[0] == 0x59 -> {
+                        val codes = com.evdiag.obd.Dtc.fromUds(data.bytes)
+                        if (codes.isEmpty()) " Ошибок нет."
+                        else " Ошибок: ${codes.size}: " + codes.joinToString(", ") { c ->
+                            c.code + "-" + "%02X".format(c.ftb) + " (" + com.evdiag.obd.Dtc.describe(c.code) + ")"
+                        }
+                    }
+                    neg != null -> " Чтение ошибок по UDS не поддерживается (код ${"%02X".format(neg.code)})."
+                    else -> " Чтение ошибок не удалось."
+                }
+                moduleLines += line
+            }
+            if (found.isEmpty()) moduleLines += "Блоки не ответили на запрос. Проверьте зажигание, возможно, машина использует другой протокол."
+            else moduleLines.add(0, "Найдено блоков: ${found.size}. Это экспериментальная функция: список зависит от марки и года машины.")
+            runCatching { e.raw("ATAT1", 1500); e.raw("ATST32", 1500) }
+            runCatching { e.selectEcu("7DF", null) }
+        }
+        checkProgress = ""
+    }
 
     // ---------- Проверки (генератор, коррекции, прогрев, режим 06) ----------
 
