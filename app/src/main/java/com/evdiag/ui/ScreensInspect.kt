@@ -335,6 +335,8 @@ fun InspectionScreen(vm: DiagViewModel) {
 fun HistoryScreen(vm: DiagViewModel) {
     val ctx = LocalContext.current
     var toDelete by remember { mutableStateOf<InspectionRecord?>(null) }
+    var picked by remember { mutableStateOf<List<String>>(emptyList()) }
+    var cmp by remember { mutableStateOf<List<com.evdiag.domain.CheckResult>?>(null) }
     val fmt = remember { SimpleDateFormat("dd.MM.yyyy HH:mm", Locale.getDefault()) }
 
     LazyColumn(
@@ -362,6 +364,23 @@ fun HistoryScreen(vm: DiagViewModel) {
                 enabled = vm.records.isNotEmpty(), filled = false,
             )
         }
+        if (vm.records.size >= 2) {
+            item {
+                ActionButton(
+                    if (picked.size == 2) "Сравнить выбранные" else "Сравнение: отметьте 2 проверки (${picked.size}/2)",
+                    Icons.Rounded.Search,
+                    onClick = {
+                        val a = vm.records.firstOrNull { it.id == picked[0] }
+                        val b = vm.records.firstOrNull { it.id == picked[1] }
+                        if (a != null && b != null) {
+                            val (o, n) = if (a.ts <= b.ts) a to b else b to a
+                            cmp = com.evdiag.domain.RecordCompare.compare(o, n)
+                        }
+                    },
+                    enabled = picked.size == 2, filled = false,
+                )
+            }
+        }
         if (vm.records.isEmpty()) {
             item { AppCard { Text("Пока нет проверок. Создайте отчёт на вкладке «Проверка»: он появится здесь.") } }
         }
@@ -369,10 +388,30 @@ fun HistoryScreen(vm: DiagViewModel) {
             val pdf = File(r.pdfPath).takeIf { it.exists() }
             RecordCard(
                 r, fmt,
+                picked = r.id in picked,
+                onPick = { picked = if (r.id in picked) picked - r.id else (picked + r.id).takeLast(2) },
                 onShare = if (pdf != null) ({ FileShare.file(ctx, pdf, "application/pdf", "Отчёт о проверке") }) else null,
                 onDelete = { toDelete = r },
             )
         }
+    }
+
+    val c = cmp
+    if (c != null) {
+        AlertDialog(
+            onDismissRequest = { cmp = null },
+            title = { Text("Что изменилось") },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    c.forEach { r ->
+                        val mark = when (r.level) { 0 -> "✅"; 1 -> "⚠️"; 2 -> "❌"; else -> "ℹ️" }
+                        Text("$mark ${r.title}", fontWeight = FontWeight.SemiBold)
+                        Text(r.text)
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { cmp = null }) { Text("Закрыть") } },
+        )
     }
 
     val del = toDelete
@@ -393,11 +432,12 @@ fun HistoryScreen(vm: DiagViewModel) {
 }
 
 @Composable
-private fun RecordCard(r: InspectionRecord, fmt: SimpleDateFormat, onShare: (() -> Unit)?, onDelete: () -> Unit) {
+private fun RecordCard(r: InspectionRecord, fmt: SimpleDateFormat, picked: Boolean, onPick: () -> Unit, onShare: (() -> Unit)?, onDelete: () -> Unit) {
     val level = runCatching { Level.valueOf(r.level) }.getOrDefault(Level.GRAY)
     AppCard {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             Box(Modifier.size(14.dp).clip(CircleShape).background(levelColor(level)))
+            androidx.compose.material3.Checkbox(checked = picked, onCheckedChange = { onPick() })
             Column(Modifier.weight(1f)) {
                 Text(r.profile, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                 InfoText(listOf(r.client.ifBlank { "Клиент не указан" }, fmt.format(Date(r.ts))).joinToString(" · "))

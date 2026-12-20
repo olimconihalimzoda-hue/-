@@ -111,6 +111,9 @@ fun ConnectScreen(vm: DiagViewModel) {
             AppCard {
                 SectionTitle("VIN")
                 Text(v, style = MaterialTheme.typography.titleSmall)
+                val vi = com.evdiag.domain.VinDecoder.decode(v)
+                if (vi.valid) InfoText("По номеру: ${vi.summary()}")
+                if (vi.note.isNotEmpty()) InfoText(vi.note)
                 val hint = vm.vinHint
                 if (hint != null && hint.id != vm.profile?.id) {
                     InfoText("По VIN подходит профиль: ${hint.name}")

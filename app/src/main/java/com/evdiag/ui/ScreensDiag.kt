@@ -225,9 +225,34 @@ private fun LiveTab(vm: DiagViewModel) {
             ActionButton("Запустить", Icons.Rounded.PlayArrow, onClick = { vm.startLive() }, enabled = vm.connected)
         }
         if (hidden > 0) InfoText("Скрыто параметров, которые эта машина не отдаёт: $hidden.")
+        val ctx = LocalContext.current
+        val settings = remember { com.evdiag.data.AppSettings(ctx) }
+        var pinned by remember { mutableStateOf(settings.pinned.split(',').filter { it.isNotBlank() }) }
+        fun togglePin(id: String) {
+            pinned = if (id in pinned) pinned - id else (pinned + id).takeLast(6)
+            settings.pinned = pinned.joinToString(",")
+        }
+        val pinnedFields = pinned.mapNotNull { id -> fields.firstOrNull { it.id == id } }
+        if (pinnedFields.isNotEmpty()) {
+            AppCard {
+                SectionTitle("Моя панель")
+                TileGrid(pinnedFields.map { it.name to (vm.values[it.id] ?: "—") })
+            }
+        }
+        val alerts = fields.mapNotNull { f -> vm.values[f.id]?.let { v -> com.evdiag.domain.LiveAlerts.check(f.name, v)?.let { f.name to it } } }
+        if (alerts.isNotEmpty()) {
+            AppCard {
+                SectionTitle("Внимание")
+                for ((n, a) in alerts) Text("⚠️ $n: $a")
+            }
+        }
+        if (fields.isNotEmpty() && pinnedFields.isEmpty()) InfoText("Нажмите на название параметра, чтобы закрепить его на панели (до 6).")
         for (f in fields) {
             AppCard {
-                Text(f.name, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                val mark = if (f.id in pinned) "★ " else "☆ "
+                androidx.compose.material3.TextButton(onClick = { togglePin(f.id) }) {
+                    Text(mark + f.name, style = MaterialTheme.typography.labelLarge)
+                }
                 Text(vm.values[f.id] ?: "—", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold)
                 LineChart(vm.series[f.id].orEmpty())
             }
@@ -295,7 +320,7 @@ private fun SessionTab(vm: DiagViewModel) {
 @Composable
 private fun ChecksTab(vm: DiagViewModel) {
     var mode by remember { mutableIntStateOf(0) }
-    val names = listOf("Генератор", "Коррекции", "Прогрев", "Самопроверки ЭБУ", "Блоки")
+    val names = listOf("Генератор", "Коррекции", "Прогрев", "Самопроверки ЭБУ", "Блоки", "Разгон", "Адаптер")
     val ok = vm.connected && !vm.busy
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
@@ -342,6 +367,19 @@ private fun ChecksTab(vm: DiagViewModel) {
                         ActionButton("Остановить", Icons.Rounded.Stop, onClick = { vm.stopModuleScan() }, enabled = vm.connected, filled = false)
                     }
                     for (l in vm.moduleLines) Text(l, style = MaterialTheme.typography.bodyMedium)
+                }
+                5 -> {
+                    SectionTitle("Замер разгона 0–100 км/ч")
+                    InfoText("Остановитесь полностью, нажмите «Начать», дождитесь сообщения «Готово» и разгоняйтесь. Приложение засечёт время до 60 и 100 км/ч. Проводите замер только на пустой закрытой дороге и соблюдайте правила. Телефон и адаптер держите так, чтобы они не мешали водителю.")
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        ActionButton("Начать", Icons.Rounded.PlayArrow, onClick = { vm.runAccelTest() }, enabled = ok)
+                        ActionButton("Остановить", Icons.Rounded.Stop, onClick = { vm.stopAccel() }, enabled = vm.connected, filled = false)
+                    }
+                }
+                6 -> {
+                    SectionTitle("Проверка адаптера")
+                    InfoText("Определяет версию адаптера, напряжение на разъёме и стабильность связи (10 быстрых запросов). Полезно, если приложение подключается с перебоями или адаптер дешёвый.")
+                    ActionButton("Проверить", Icons.Rounded.Search, onClick = { vm.runAdapterTest() }, enabled = ok)
                 }
                 else -> {
                     SectionTitle("Самопроверки ЭБУ (режим 06)")

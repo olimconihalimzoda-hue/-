@@ -16,6 +16,8 @@ import com.evdiag.data.AppSettings
 import com.evdiag.data.AppUpdater
 import com.evdiag.data.HistoryStore
 import com.evdiag.data.InspectionRecord
+import com.evdiag.domain.AccelTimer
+import com.evdiag.domain.AdapterCheck
 import com.evdiag.domain.AlternatorCheck
 import com.evdiag.domain.Capacity
 import com.evdiag.domain.CheckResult
@@ -23,6 +25,7 @@ import com.evdiag.domain.FuelTrimCheck
 import com.evdiag.domain.InspectionChecklist
 import com.evdiag.domain.Mark
 import com.evdiag.domain.Mode06
+import com.evdiag.domain.VinDecoder
 import com.evdiag.domain.WarmupCheck
 import com.evdiag.domain.Verdict
 import com.evdiag.domain.VerdictMerge
@@ -145,6 +148,7 @@ class DiagViewModel(private val app: Application) : AndroidViewModel(app) {
     private val altVals = mutableMapOf<String, Double>()
     private val trimVals = mutableMapOf<String, Pair<Double?, Double?>>()
     private var warmupStop = false
+    private var accelStop = false
     private val samples = mutableListOf<Sample>()
     private var genericCols: List<FieldDef> = emptyList()
     private val genericRows = mutableListOf<Pair<Double, List<Double?>>>()
@@ -557,7 +561,12 @@ class DiagViewModel(private val app: Application) : AndroidViewModel(app) {
         val e = elm ?: return
         val res = mutableListOf<CheckResult>()
         val v = vin
-        res += if (v != null) CheckResult(0, "VIN", "Прочитан из блока управления: $v. Сверьте с VIN на кузове и в документах.")
+        res += if (v != null) {
+            val info = VinDecoder.decode(v)
+            val extra = if (info.valid) " По номеру: ${info.summary()}." else ""
+            val warn = if (info.note.isNotEmpty()) " ${info.note}" else ""
+            CheckResult(if (warn.isNotEmpty()) 1 else 0, "VIN", "Прочитан из блока управления: $v.$extra$warn Сверьте с VIN на кузове и в документах.")
+        }
         else CheckResult(3, "VIN", "Блок не отдал VIN по OBD: сверьте VIN на кузове с документами вручную.")
         ioLock.withLock {
             e.selectEcu("7DF", null)
@@ -1435,6 +1444,72 @@ class DiagViewModel(private val app: Application) : AndroidViewModel(app) {
         checkProgress = "Читаю самопроверки ЭБУ…"
         val tests = ioLock.withLock { readMode06Tests(e, true) }
         checkResults.addAll(Mode06.summarize(tests))
+        checkProgress = ""
+    }
+
+    fun stopAccel() {
+        accelStop = true
+    }
+
+    /** Замер разгона: ждём остановки, затем засекаем время от старта до 60 и 100 км/ч (до 90 секунд). */
+    fun runAccelTest() = runExclusive {
+        val e = elm ?: return@runExclusive
+        accelStop = false
+        checkResults.clear()
+        val timer = AccelTimer()
+        val t0 = System.nanoTime()
+        var failed = 0
+        var lastSpeed = 0
+        while (!accelStop && !timer.done) {
+            val sp = ioLock.withLock {
+                e.selectEcu("7DF", null)
+                readPidNum(e, 0x0D)
+            }
+            if (sp == null) {
+                failed++
+                if (failed >= 5) { toast = "Машина не отдаёт скорость"; break }
+                continue
+            }
+            failed = 0
+            lastSpeed = sp.toInt()
+            val now = (System.nanoTime() - t0) / 1_000_000
+            timer.feed(now, lastSpeed)
+            val waited = now / 1000
+            checkProgress = when {
+                timer.running -> "Разгон: $lastSpeed км/ч, %.1f с".format(Locale.US, (now - (timer.startMs ?: now)) / 1000.0)
+                timer.ready() -> "Готово. Жмите газ: сейчас $lastSpeed км/ч"
+                else -> "Остановитесь полностью (сейчас $lastSpeed км/ч)"
+            }
+            if (timer.running && (now - (timer.startMs ?: now)) > 90_000) break
+            if (!timer.running && waited > 180) break
+        }
+        checkResults.addAll(timer.result())
+        checkProgress = ""
+    }
+
+    /** Проверка адаптера: версия, напряжение и скорость/надёжность ответов. */
+    fun runAdapterTest() = runExclusive {
+        val e = elm ?: return@runExclusive
+        checkResults.clear()
+        checkProgress = "Проверяю адаптер…"
+        val input = ioLock.withLock {
+            val ver = runCatching { e.raw("ATI", 2500) }.getOrNull()?.lines()?.firstOrNull { it.isNotBlank() }?.trim()
+            val dp = runCatching { e.raw("ATDP", 2000) }.getOrNull()?.replace("\n", " ")?.trim()
+            val rv = runCatching { e.raw("ATRV", 2000) }.getOrNull().orEmpty()
+            val volt = Regex("[0-9]+[.,][0-9]+").find(rv)?.value?.replace(',', '.')?.toDoubleOrNull()
+            e.selectEcu("7DF", null)
+            val lat = mutableListOf<Long>()
+            var bad = 0
+            val n = 10
+            repeat(n) {
+                val t = System.nanoTime()
+                val ok = runCatching { e.query("010C", 2500, 0) }.getOrNull()
+                    ?.any { it is Reply.Data } == true
+                if (ok) lat += (System.nanoTime() - t) / 1_000_000 else bad++
+            }
+            AdapterCheck.Input(ver, dp, volt, lat, bad, n)
+        }
+        checkResults.addAll(AdapterCheck.evaluate(input))
         checkProgress = ""
     }
 

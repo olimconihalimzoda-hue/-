@@ -29,6 +29,11 @@ class AppSettings(ctx: Context) {
         get() = sp.getString("language", "ru") ?: "ru"
         set(v) { sp.edit().putString("language", v).apply() }
 
+    /** Закреплённые на панели Live параметры (id через запятую). */
+    var pinned: String
+        get() = sp.getString("pinned", "") ?: ""
+        set(v) { sp.edit().putString("pinned", v).apply() }
+
     var updateUrl: String
         get() = sp.getString("updateUrl", DEFAULT_UPDATE_URL) ?: DEFAULT_UPDATE_URL
         set(v) { sp.edit().putString("updateUrl", v).apply() }

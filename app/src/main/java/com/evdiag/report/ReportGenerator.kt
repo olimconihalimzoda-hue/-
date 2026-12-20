@@ -198,12 +198,15 @@ object ReportGenerator {
 
         // ---- заголовок и QR ----
         val qrText = "EVDIAG|${d.reportId}|${d.vin ?: "-"}|$dateStr|${d.verdict.level.name}|SOH=${d.soh?.let { "%.0f".format(Locale.US, it) } ?: "-"}"
-        val qrFull = qrText + "|" + sha8(qrText + "evdiag")
+        val digits = d.phone.filter { it.isDigit() }
+        val qrFull = if (digits.length >= 7) {
+            "https://wa.me/$digits?text=" + java.net.URLEncoder.encode("Здравствуйте! Вопрос по отчёту ${d.reportId}", "UTF-8")
+        } else qrText + "|" + sha8(qrText + "evdiag")
         val qrSize = 74f
         drawQr(c0, qrFull, W - M - qrSize, y, qrSize)
         page!!.canvas.drawT(if (d.master) "Отчёт для мастера" else if (d.ice) "Проверка автомобиля" else "Проверка электромобиля", M, y + 20f, title)
         page!!.canvas.drawT("Отчёт № ${d.reportId} от $dateStr", M, y + 40f, paint(11f, gray))
-        page!!.canvas.drawT("QR содержит данные отчёта и контрольную сумму.", M, y + 58f, small)
+        page!!.canvas.drawT(if (digits.length >= 7) "QR: написать мастеру в WhatsApp." else "QR содержит данные отчёта и контрольную сумму.", M, y + 58f, small)
         y += qrSize + 18f
 
         // ---- данные автомобиля ----
